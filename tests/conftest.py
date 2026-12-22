@@ -25,6 +25,8 @@ def _isolated(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
             monkeypatch.delenv(name)
     monkeypatch.setenv("RUC_SCORE_HOME", str(tmp_path / "home"))
     monkeypatch.setenv("NO_PROXY", "127.0.0.1,localhost")
+    # 假的学校网站只监听 IPv4。Windows 会先试 localhost 的 IPv6 地址，每次连接都要白等两秒
+    monkeypatch.setattr("urllib3.util.connection.HAS_IPV6", False)
     monkeypatch.setattr(
         Http.__init__, "__kwdefaults__", {**Http.__init__.__kwdefaults__, "sleep": lambda _: None}
     )
