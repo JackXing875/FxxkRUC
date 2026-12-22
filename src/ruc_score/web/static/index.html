@@ -1,0 +1,27 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>RUC-Score</title>
+  <link rel="icon" href="/static/icon.svg">
+  <link rel="stylesheet" href="/static/style.css">
+  <script src="/static/theme.js"></script>
+  <script type="module" src="/static/app.js"></script>
+</head>
+<body>
+  <header class="bar">
+    <a class="brand" href="#/"><img src="/static/icon.svg" alt="" width="24" height="24">RUC-Score</a>
+    <nav aria-label="页面">
+      <a href="#/">总览</a>
+      <a href="#/transcript">成绩单</a>
+      <a href="#/simulator">绩点模拟</a>
+      <a href="#/settings">设置</a>
+    </nav>
+    <div id="account"></div>
+  </header>
+  <main id="view" tabindex="-1"><p class="loading">正在读取</p></main>
+  <div id="toasts" role="status" aria-live="polite"></div>
+  <noscript>面板需要启用 JavaScript。</noscript>
+</body>
+</html>

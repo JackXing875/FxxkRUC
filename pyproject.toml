@@ -1,0 +1,94 @@
+[build-system]
+requires = ["hatchling>=1.25"]
+build-backend = "hatchling.build"
+
+[project]
+name = "ruc-score"
+dynamic = ["version"]
+description = "中国人民大学成绩监控：微信确认登录，出分即时通知，自带本地成绩面板"
+readme = "README.md"
+requires-python = ">=3.10"
+license = "MIT"
+license-files = ["LICENSE"]
+authors = [{ name = "JackXing875" }]
+keywords = ["ruc", "renmin-university", "grade", "score", "gpa", "notification"]
+classifiers = [
+  "Development Status :: 4 - Beta",
+  "Environment :: Console",
+  "Environment :: Web Environment",
+  "Intended Audience :: End Users/Desktop",
+  "Natural Language :: Chinese (Simplified)",
+  "Operating System :: OS Independent",
+  "Programming Language :: Python :: 3",
+  "Programming Language :: Python :: 3.10",
+  "Programming Language :: Python :: 3.11",
+  "Programming Language :: Python :: 3.12",
+  "Programming Language :: Python :: 3.13",
+  "Topic :: Education",
+]
+dependencies = [
+  "click>=8.1",
+  "cryptography>=42",
+  "flask>=3.0",
+  "jinja2>=3.1",
+  "requests>=2.31",
+  "rich>=13.7",
+  "segno>=1.6",
+  "tomlkit>=0.13",
+  "waitress>=3.0",
+]
+
+[project.urls]
+Homepage = "https://github.com/JackXing875/FxxkRUC"
+Issues = "https://github.com/JackXing875/FxxkRUC/issues"
+Changelog = "https://github.com/JackXing875/FxxkRUC/blob/HEAD/CHANGELOG.md"
+
+[project.scripts]
+ruc-score = "ruc_score.cli:main"
+
+[dependency-groups]
+dev = [
+  "build>=1.2",
+  "mypy>=1.11",
+  "pytest>=8.2",
+  "pytest-xdist>=3.6",
+  "ruff>=0.6",
+  "types-requests>=2.31",
+  "types-waitress>=3.0",
+]
+
+[tool.hatch.version]
+path = "src/ruc_score/__init__.py"
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/ruc_score"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+addopts = "-q --strict-markers"
+filterwarnings = ["error"]
+
+[tool.ruff]
+line-length = 100
+target-version = "py310"
+src = ["src", "tests"]
+
+[tool.ruff.lint]
+select = ["E", "F", "W", "I", "UP", "B", "C4", "SIM", "RUF", "PTH", "S"]
+ignore = [
+  "RUF001", # 中文全角标点
+  "RUF002",
+  "RUF003",
+  "S105",   # 字段名里的 password / token 不是硬编码密钥
+  "S106",
+  "S107",
+]
+
+[tool.ruff.lint.per-file-ignores]
+"tests/*" = ["S"]
+
+[tool.mypy]
+python_version = "3.10"
+packages = ["ruc_score"]
+strict = true
+warn_unreachable = true

@@ -1,0 +1,6 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 32 32">
+  <title>ruc-score</title>
+  <rect width="32" height="32" rx="7" fill="#fff"/>
+  <path d="M10 20 16 5.500l6 14.500M12.200 15h7.600" fill="none" stroke="#22304f" stroke-width="2.600" stroke-linecap="round" stroke-linejoin="round"/>
+  <path d="M6.500 24.500c6-1.200 13-1.200 19-.4M8 28.300c5.500-1 11-1 16-.4" fill="none" stroke="#c4182f" stroke-width="1.800" stroke-linecap="round"/>
+</svg>

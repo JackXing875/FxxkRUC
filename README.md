@@ -1,0 +1,162 @@
+<h1 align="center">
+  <img src="src/ruc_score/web/static/icon.svg" width="72" alt=""><br>
+  RUC-Score
+</h1>
+
+<p align="center">
+  人大期末成绩监控：出分后自动通知你，还有一个本地的成绩面板。
+</p>
+
+<p align="center">
+  <a href="https://github.com/JackXing875/FxxkRUC/actions/workflows/ci.yml"><img src="https://github.com/JackXing875/FxxkRUC/actions/workflows/ci.yml/badge.svg" alt="CI"></a>
+  <img src="https://img.shields.io/badge/Python-3.10%2B-3776ab" alt="Python 3.10+">
+  <a href="LICENSE"><img src="https://img.shields.io/github/license/JackXing875/FxxkRUC" alt="MIT 许可证"></a>
+</p>
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/images/overview-dark.png">
+  <img src="docs/images/overview-light.png" alt="面板的总览页：刚出的一门成绩、总绩点和排名、绩点走势、等级分布">
+</picture>
+
+2026 年暑假，学校把微人大换成了数智人大，旧版脚本因此失效。2.0 是针对新系统的重写版，[改了什么看这里](CHANGELOG.md)。
+
+## 功能
+
+- **出分通知**：有新成绩、成绩被更正或撤回时通知你，并附上总绩点和专业排名的变化。可以发到邮箱、微信、钉钉、飞书、手机推送等 [11 种渠道](#通知渠道)。
+- **微信登录**：扫码或点开链接，确认一下就行，程序不保存密码。登录过期时会把新的登录链接发给你，在微信里点开确认就能继续。
+- **成绩面板**：成绩单、绩点走势、等级分布，支持手机和深色模式，可以导出 CSV。
+- **绩点模拟**：填上没出的课的预期成绩，看总绩点会变成多少；或者定个目标，算出之后的课平均要拿多少。
+- **数据留在你手里**：成绩和登录信息加密保存在你自己的设备上。程序只和学校以及你设置的通知渠道通信。
+
+<p align="center">
+  <img src="docs/images/mail.png" height="400" alt="邮件通知：两门课的成绩，总绩点和专业排名的变化">
+  <img src="docs/images/phone.png" height="400" alt="在手机上打开的面板">
+</p>
+
+<p align="center">
+  <img src="docs/images/simulator.png" alt="绩点模拟：填上三门课的预期成绩后，预计总绩点是 3.768">
+</p>
+
+## 开始使用
+
+需要 [Python](https://www.python.org/downloads/) 3.10 或更高版本。在 Windows 上安装时，记得勾选「Add python.exe to PATH」。
+
+```
+pip install https://github.com/JackXing875/FxxkRUC/archive/HEAD.zip
+```
+
+想先看看长什么样，可以打开演示。数据是虚构的，不需要登录：
+
+```
+ruc-score web --demo
+```
+
+正式使用：
+
+```
+ruc-score web
+```
+
+浏览器会自动打开面板。点「登录」，用微信扫码确认，再到「设置」里添加通知渠道，点「发送测试」看看能不能收到。
+
+这个命令运行期间，每 10 分钟查一次成绩，关掉网页也没关系。想让它一直在后台运行，并且开机后自动启动：
+
+```
+ruc-score autostart
+```
+
+不想用了就运行 `ruc-score autostart --off`。
+
+### 电脑不能一直开着
+
+睡眠和关机时不会查分，唤醒后会马上补查一次。需要全天监控的话，还有两种办法：
+
+- [放在服务器、NAS 或 Docker 里](docs/server.md)
+- [用 GitHub Actions 定时运行](docs/github-actions.md)：免费，不需要服务器
+
+## 通知渠道
+
+推荐 PushPlus 或 Server 酱：消息直接发到微信，登录过期时点开里面的链接就能恢复。它们的注册要求和免费额度以各自官网为准。
+
+| 渠道 | 需要准备 |
+| --- | --- |
+| PushPlus、Server 酱 | 微信扫码注册后得到的 token |
+| 邮件 | 邮箱的授权码（QQ 邮箱、163 等） |
+| 企业微信机器人、钉钉机器人、飞书机器人 | 群机器人的 Webhook 地址 |
+| Bark（iOS） | App 首页显示的推送地址 |
+| Telegram | 机器人的 token 和自己的 chat_id |
+| ntfy | 一个别人猜不到的主题名 |
+| 桌面通知 | 不用准备，在运行程序的电脑上弹出 |
+| 自定义 Webhook | 一个能接收 JSON 的地址 |
+
+都可以在面板的「设置」里添加，想手写配置文件就参考 [config.example.toml](config.example.toml)。如果某个渠道没发出去，下次检查时会补发，面板上也会写明原因。
+
+通知会经过第三方服务器，不想让分数出现在上面，可以改成只写课程名，或者只提示有更新。
+
+## 命令行
+
+| 命令 | 作用 |
+| --- | --- |
+| `ruc-score web` | 打开面板，并持续监控 |
+| `ruc-score autostart` | 在后台运行，开机后自动启动 |
+| `ruc-score login` | 在终端里扫码登录，`--password` 改用密码 |
+| `ruc-score check` | 立刻查一次 |
+| `ruc-score watch` | 只监控，不开面板 |
+| `ruc-score show` | 在终端里显示成绩单 |
+| `ruc-score export 成绩单.csv` | 导出成绩单，也可以是 .json |
+| `ruc-score status` | 看登录和监控的状态 |
+| `ruc-score test-notify` | 给所有渠道发一条测试通知 |
+| `ruc-score doctor` | 逐项检查网络、学校接口、登录和配置 |
+
+## 常见问题
+
+**为什么不像旧版那样自动识别验证码？**
+验证码是学校用来确认「操作的是本人」的，自动识别等于绕过这道检查，反复尝试还可能让账号被锁。所以改成由你在微信里点一下，之后靠登录状态自动续期。
+
+**多久要重新登录一次？**
+用密码登录最多维持 7 天，这是学校登录页「7 天内自动登录」给的期限。微信登录没有这个选项，有效期由学校决定。过期时你会收到通知，面板上会写明这次维持了多久。
+
+**会不会把我在浏览器里的登录挤下线？**
+如果教务系统提示账号正在别处登录，程序会暂停半小时，让你先用。
+
+**会给学校的服务器添麻烦吗？**
+默认 10 分钟查一次，最快只能设成 3 分钟，每次只有几个请求。学校的网站出故障时会自动拉长间隔。
+
+**有的课没有显示成绩？**
+没有完成评教的课，教务系统会隐藏成绩。遇到这种情况，面板和通知都会提醒你。
+
+**提示找不到 pip 或 ruc-score 命令？**
+分别换成 `python -m pip` 和 `python -m ruc_score`，例如 `python -m ruc_score web`。
+
+**怎么更新？**
+重新运行一遍安装命令。如果开启了后台运行，再运行一次 `ruc-score autostart`，换成新版。
+
+**怎么彻底删除？**
+依次运行 `ruc-score autostart --off` 和 `pip uninstall ruc-score`，再删掉用户目录下的 `.ruc-score` 文件夹。
+
+**查不了成绩怎么办？**
+先运行 `ruc-score doctor`，它会指出是网络、登录还是学校的接口出了问题。解决不了就[提交 issue](https://github.com/JackXing875/FxxkRUC/issues/new/choose)。
+
+## 隐私
+
+所有数据都在用户目录下的 `.ruc-score` 文件夹里：
+
+| 文件 | 内容 |
+| --- | --- |
+| `state.enc` | 成绩和登录状态，已加密 |
+| `key` | 解密用的密钥 |
+| `config.toml` | 设置。通知渠道的密钥是明文，不要发给别人 |
+
+密钥和数据放在一起，所以加密防的是误传和误同步，防不住能登录你这台电脑的人。面板默认只能从本机打开。更多细节和报告漏洞的方式见 [SECURITY.md](SECURITY.md)。
+
+## 参与开发
+
+欢迎提 issue 和 PR，先看 [CONTRIBUTING.md](CONTRIBUTING.md)。教务系统和统一身份认证的接口整理在 [docs/api.md](docs/api.md)。
+
+## 声明
+
+这是学生自制的非官方工具，与中国人民大学没有关系，只能查询你自己的成绩。成绩以教务系统显示的为准。
+
+最早的版本参考了 [ruc-spider](https://github.com/Meteors27/ruc-spider)，在此致谢。
+
+代码以 [MIT 许可证](LICENSE) 发布。

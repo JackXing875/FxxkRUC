@@ -1,0 +1,12 @@
+services:
+  ruc-score:
+    build: .
+    restart: unless-stopped
+    ports:
+      # 只允许本机访问。要从手机或外网打开，请先看 docs/server.md
+      - "127.0.0.1:8765:8765"
+    volumes:
+      - data:/data
+
+volumes:
+  data:

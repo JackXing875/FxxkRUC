@@ -1,0 +1,463 @@
+"""监控主循环：检查 → 对比 → 通知 → 保存。"""
+
+from __future__ import annotations
+
+import logging
+import random
+import time
+from collections.abc import Callable, Mapping
+from dataclasses import dataclass, field
+from enum import Enum
+from threading import Event, Lock
+from typing import Literal
+
+from ruc_score import messages
+from ruc_score.client import RucClient
+from ruc_score.client.jw import PATHS
+from ruc_score.config import Config
+from ruc_score.diff import Change, compare
+from ruc_score.errors import (
+    ApiError,
+    LoginFailed,
+    LoginRequired,
+    NetworkError,
+    RucScoreError,
+    SessionConflict,
+    SessionExpired,
+)
+from ruc_score.login import LoginService, PendingWeChat
+from ruc_score.models import MAIN_PROGRAM, Snapshot
+from ruc_score.notify import Compose, Delivery, Notifier
+from ruc_score.storage import HistoryEntry, State, StateStore
+
+log = logging.getLogger(__name__)
+
+YIELD_SECONDS = 30 * 60
+"""发现本人正在使用教务系统时，让路多久。"""
+KEEP_ALIVE_SECONDS = 20 * 60
+"""非查分时段多久续期一次。"""
+STUMBLES_ALLOWED = 4
+"""程序自身连续出错这么多次（约七分钟）之后，通知本人。"""
+OUTAGE_FAILURES = 6
+OUTAGE_SECONDS = 3 * 3600
+
+
+Activity = Literal["idle", "checking", "awaiting_login"]
+
+
+class Status(str, Enum):
+    STARTED = "started"
+    UNCHANGED = "unchanged"
+    UPDATED = "updated"
+    LOGIN_REQUIRED = "login_required"
+    BUSY = "busy"
+    UNREACHABLE = "unreachable"
+    IDLE = "idle"
+
+
+@dataclass(frozen=True)
+class Result:
+    status: Status
+    message: str
+    changes: list[Change] = field(default_factory=list)
+
+    @property
+    def ok(self) -> bool:
+        return self.status in {Status.STARTED, Status.UNCHANGED, Status.UPDATED, Status.IDLE}
+
+
+class Monitor:
+    def __init__(
+        self,
+        config: Config,
+        store: StateStore | None = None,
+        *,
+        clock: Callable[[], float] = time.time,
+        on_login_prompt: Callable[[PendingWeChat], None] | None = None,
+        attended: bool = False,
+    ) -> None:
+        self.config = config
+        self.store = store or config.store()
+        self.notifier = Notifier(config.notify, config.privacy.detail)
+        self.login = LoginService(config, self.store)
+        self.attended = attended
+        """有界面可以登录：第一次登录由本人在界面上完成，不必推送链接。"""
+        self.cancel_prompt = Event()
+        """本人已通过别的方式登录，不必再等推送出去的那个链接。"""
+        self.activity: Activity = "idle"
+        self.next_at = 0.0
+        self.last_result: Result | None = None
+        self.trouble = ""
+        """循环里发生的意外，恢复之后清空。"""
+        self.undelivered = ""
+        """最近一次通知有哪些渠道没发出去，以及原因。"""
+        self._clock = clock
+        self._on_login_prompt = on_login_prompt
+        self._running = Lock()
+        self._stopping = Event()
+        self._hurry = Event()
+        self._manual = False
+        self._stumbles = 0
+        self._alarmed = False
+        self._announced: dict[str, list[Change]] = {}
+        """已经送达、但还没存进状态文件的变动。万一硬盘写满存不下来，下次也不重复通知。"""
+
+    def reconfigure(self, config: Config) -> None:
+        """换上新配置。循环会在半分钟内按新的间隔重新安排下次检查。"""
+        self.notifier = Notifier(config.notify, config.privacy.detail)
+        self.config = self.login.config = config
+        self.undelivered = ""
+
+    def now(self) -> float:
+        return self._clock()
+
+    # ---- 单次检查 ----
+
+    def check(self, *, prompt: bool = False, force: bool = True) -> Result:
+        """查一次成绩。
+
+        ``prompt``：登录失效时推送登录链接并等待确认，用于无人值守的场景。
+        ``force``：忽略"给本人让路"的等待期，用于手动触发。
+        """
+        self.last_result = result = self._check(prompt, force)
+        return result
+
+    def keep_alive(self) -> Result:
+        """只维持登录，不查成绩。"""
+        self.last_result = result = self._keep_alive()
+        return result
+
+    def _check(self, prompt: bool, force: bool) -> Result:
+        with self._running:
+            self.cancel_prompt.clear()
+            state = self.store.load()
+            if not force and 0 < state.busy_until - self._clock() <= YIELD_SECONDS:
+                return Result(Status.BUSY, "你正在使用教务系统，稍后再查")
+            self.activity = "checking"
+            try:
+                result = self._attempt(state)
+                if result.status is Status.LOGIN_REQUIRED and prompt and self._prompt_login(state):
+                    result = self._attempt(self.store.load())
+            finally:
+                self.activity = "idle"
+            return result
+
+    def _keep_alive(self) -> Result:
+        with self._running:
+            state = self.store.load()
+            client = self.login.client(state)
+            try:
+                client.ensure()
+            except LoginRequired as exc:
+                return Result(Status.LOGIN_REQUIRED, str(exc))
+            except (ApiError, LoginFailed, NetworkError) as exc:
+                return Result(Status.UNREACHABLE, str(exc))
+            with self.store.update() as latest:
+                self._save_session(latest, state, client)
+            return Result(Status.IDLE, "不在查分时段，已维持登录")
+
+    def _attempt(self, state: State) -> Result:
+        client = self.login.client(state)
+        try:
+            snapshot = self._fetch(client, state)
+        except LoginRequired as exc:
+            return self._failed(Status.LOGIN_REQUIRED, str(exc) + self._lasted(state))
+        except SessionConflict:
+            return self._failed(Status.BUSY, "账号正在别处登录，先暂停半小时，免得把你挤下线")
+        except (ApiError, LoginFailed, NetworkError) as exc:
+            return self._failed(Status.UNREACHABLE, str(exc))
+        except (AttributeError, KeyError, TypeError, ValueError) as exc:
+            # 学校返回了没见过的格式。异常内容可能带着成绩，只写进调试日志
+            log.debug("无法解析教务系统的数据", exc_info=True)
+            message = f"看不懂教务系统返回的数据（{type(exc).__name__}），可能需要更新 RUC-Score"
+            return self._failed(Status.UNREACHABLE, message)
+        return self._accept(state, client, snapshot)
+
+    def _fetch(self, client: RucClient, state: State) -> Snapshot:
+        options = self.config.monitor
+        for final in (False, True):
+            client.ensure()
+            try:
+                snapshot = client.fetch(
+                    rank=options.ranking,
+                    minor=options.include_minor,
+                    graduate=options.include_graduate,
+                )
+            except SessionExpired:
+                if final:
+                    raise LoginRequired("登录后仍然无法查询，请重新登录") from None
+                client.jw.token = ""
+                continue
+            if state.snapshot and _suddenly_empty(state.snapshot, snapshot):
+                raise NetworkError("成绩列表意外为空，忽略这次结果")
+            return snapshot
+        raise AssertionError("unreachable")
+
+    def _accept(self, used: State, client: RucClient, snapshot: Snapshot) -> Result:
+        changed_hands = Result(Status.IDLE, "检查期间换了账号，这次结果作废")
+        state = self.store.load()  # 查询花了几秒，别处可能也查过了，要和最新的记录比
+        if state.owner != used.owner:
+            return changed_hands
+        previous = state.snapshot
+        if previous is None:
+            kept, changes, missing = snapshot, list[Change](), dict[str, int]()
+            unsent = dict[str, list[Change]]()
+            self._send(messages.monitoring_started(snapshot))
+        else:
+            kept, changes, missing = compare(previous, snapshot, state.missing)
+            unsent = self._announce(changes, state.unsent, previous, kept)
+        nudged = kept.evaluation_pending and (
+            state.evaluation_notified or self._tell(messages.evaluation_pending())
+        )
+
+        now = self._clock()
+        with self.store.update() as latest:
+            if latest.owner != used.owner:
+                return changed_hands
+            self._save_session(latest, used, client)
+            latest.snapshot = kept
+            latest.missing = missing
+            latest.paths = {k: v for k, v in client.jw.paths.items() if v != PATHS.get(k)}
+            latest.items = client.items
+            latest.unsent = unsent
+            latest.evaluation_notified = nudged
+            latest.last_check_at = latest.last_success_at = now
+            latest.last_error = ""
+            latest.failures = 0
+            latest.outage_notified = False
+            latest.busy_until = 0.0
+            if changes and previous is not None:
+                latest.history.append(HistoryEntry(now, changes, previous.gpa, kept.gpa))
+        self._announced = {}
+
+        if previous is None:
+            return Result(Status.STARTED, f"首次运行，已记录 {len(kept.courses)} 门课程")
+        if changes:
+            return Result(Status.UPDATED, f"发现 {len(changes)} 条成绩动态", changes)
+        return Result(Status.UNCHANGED, "没有新成绩")
+
+    def _failed(self, status: Status, message: str) -> Result:
+        now = self._clock()
+        outage = 0
+        with self.store.update() as state:
+            state.last_check_at = now
+            state.last_error = message
+            if status is Status.BUSY:
+                state.busy_until = now + YIELD_SECONDS
+                if state.session:
+                    state.session.token = ""  # 旧 token 已被顶掉，下次直接静默登录
+            elif status is Status.UNREACHABLE:
+                state.failures += 1
+                down_for = now - (state.last_success_at or now)
+                if (
+                    state.failures >= OUTAGE_FAILURES
+                    and down_for >= OUTAGE_SECONDS
+                    and not state.outage_notified
+                ):
+                    outage = state.failures
+        if outage and self._tell(messages.outage(message, outage)):
+            with self.store.update() as state:
+                state.outage_notified = True
+        return Result(status, message)
+
+    # ---- 通知 ----
+
+    def _send(self, compose: Compose | Mapping[str, Compose]) -> dict[str, Delivery]:
+        sent = self.notifier.send(compose)
+        if sent:
+            self.undelivered = "；".join(item.error for item in sent.values() if not item.ok)
+        return sent
+
+    def _tell(self, compose: Compose) -> bool:
+        """是否至少有一个渠道送达。没有设置渠道也算，反正无处可发。"""
+        sent = self._send(compose)
+        return not sent or any(item.ok for item in sent.values())
+
+    def _announce(
+        self,
+        changes: list[Change],
+        unsent: dict[str, list[Change]],
+        previous: Snapshot,
+        kept: Snapshot,
+    ) -> dict[str, list[Change]]:
+        """把成绩变动发往各个渠道，连同以前没送达的一起。返回这次仍没送达的。
+
+        每个渠道单独记账：电脑上弹出了通知，不代表手机也收到了。
+        """
+        outboxes = {key: unsent.get(key, []) + changes for key in self.notifier.channels}
+        due = {k: v for k, v in outboxes.items() if v and v != self._announced.get(k)}
+        letters = {k: messages.grades_changed(v, previous, kept) for k, v in due.items()}
+        delivered = {key for key, item in self._send(letters).items() if item.ok}
+        self._announced |= {k: v for k, v in due.items() if k in delivered}
+        return {k: v for k, v in due.items() if k not in delivered}
+
+    def _lasted(self, state: State) -> str:
+        """学校没有公布登录有效期，把实际维持了多久记下来，供本人参考。"""
+        if not state.session or not state.last_success_at:
+            return ""
+        hours = (state.last_success_at - state.session.login_at) / 3600
+        return f"（上次登录维持了 {hours:.0f} 小时）" if hours >= 1 else ""
+
+    @staticmethod
+    def _save_session(latest: State, used: State, client: RucClient) -> None:
+        """保存续期后的登录态，除非检查期间本人已经重新登录或退出了。"""
+        if latest.session and not _has_newer_login(latest, used):
+            latest.session = client.export()
+
+    # ---- 登录失效 ----
+
+    def _logged_in_elsewhere(self, used: State) -> bool:
+        """检查期间，本人是否已经在面板或另一个终端里登录好了。"""
+        return _has_newer_login(self.store.load(), used)
+
+    def _prompt_login(self, state: State) -> bool:
+        """把登录链接推送出去并等待确认；成功登录返回 ``True``。"""
+        if self._logged_in_elsewhere(state):
+            return True
+        now = self._clock()
+        cooldown = self.config.login.cooldown_hours * 3600
+        if not self.notifier or not self.config.monitor.is_active(now):
+            return False
+        if self.attended and not state.session:  # 还没登录过，或者本人主动退出了
+            return False
+        if state.login_prompted_at and 0 <= now - state.login_prompted_at < cooldown:
+            log.info("登录链接在 %g 小时内已推送过，暂不重复打扰", self.config.login.cooldown_hours)
+            return False
+        minutes = self.config.login.wait_minutes
+        pending: PendingWeChat | None = None
+        try:
+            pending = self.login.start_wechat()
+            message = messages.login_needed(pending.link, pending.image, minutes)
+        except (LoginFailed, NetworkError) as exc:
+            log.warning("生成登录链接失败：%s", exc)
+            message = messages.login_expired_hint("请运行 `ruc-score login` 重新登录。")
+        if not any(item.ok for item in self._send(message).values()):
+            return False
+        with self.store.update() as latest:
+            if not _has_newer_login(latest, state):
+                latest.login_prompted_at = now
+        return pending is not None and self._await_confirmation(pending, minutes, state)
+
+    def _await_confirmation(self, pending: PendingWeChat, minutes: float, state: State) -> bool:
+        def look_around(_: float) -> None:
+            if self._stopping.is_set() or self._logged_in_elsewhere(state):
+                self.cancel_prompt.set()
+
+        if self._on_login_prompt:
+            self._on_login_prompt(pending)
+        log.info("登录链接已推送，等待确认（最多 %g 分钟）", minutes)
+        self.activity = "awaiting_login"
+        try:
+            pending.wait(minutes * 60, cancel=self.cancel_prompt, on_tick=look_around)
+        except (ApiError, LoginFailed, LoginRequired, NetworkError) as exc:
+            if self._logged_in_elsewhere(state):
+                return True
+            log.warning("%s", exc)
+            if pending.confirmed:  # 本人确认了，是学校那边没接住，下次检查时再发一个链接
+                with self.store.update() as latest:
+                    latest.login_prompted_at = None
+            return False
+        log.info("登录成功")
+        return True
+
+    # ---- 常驻 ----
+
+    def watch(self, on_result: Callable[[Result], None] | None = None) -> None:
+        """循环检查，直到 :meth:`stop`。
+
+        没有人会一直盯着后台程序，所以出了意外也不能停：记下来，过一会儿再试。
+        """
+        while not self._stopping.is_set():
+            self._hurry.clear()
+            manual, self._manual = self._manual, False
+            try:
+                result = self._turn(manual)
+                self.trouble = ""
+                self._rest(result, on_result)
+                self._stumbles, self._alarmed = 0, False
+            except Exception as exc:
+                self._stumble(exc)
+
+    def _turn(self, manual: bool) -> Result:
+        if manual or self.config.monitor.is_active(self._clock()):
+            # 手动检查说明本人就在旁边，登录失效时直接提示即可
+            return self.check(prompt=not manual, force=manual)
+        return self.keep_alive()
+
+    def _stumble(self, exc: Exception) -> None:
+        self._stumbles += 1
+        if isinstance(exc, RucScoreError):
+            log.error("检查出错：%s", exc)
+            self.trouble = str(exc)
+        else:
+            log.error("检查时发生意外", exc_info=exc)
+            self.trouble = f"检查时发生意外（{type(exc).__name__}），详情见日志"
+        now, enough = self._clock(), self._stumbles >= STUMBLES_ALLOWED
+        if enough and not self._alarmed and self.config.monitor.is_active(now):
+            self._alarmed = self._tell(messages.monitoring_broken(self.trouble))
+        delay = min(60 * 2 ** (self._stumbles - 1), 1800)
+        self._sleep(lambda: now + delay)
+
+    def check_soon(self) -> None:
+        """不等了，立刻开始下一次检查。"""
+        self._manual = True
+        self._hurry.set()
+
+    def stop(self) -> None:
+        self._stopping.set()
+        self.cancel_prompt.set()
+        self._hurry.set()
+
+    def _rest(self, result: Result, on_result: Callable[[Result], None] | None) -> None:
+        """等到下一次检查。
+
+        每次最多睡半分钟再看一眼时间：这样改了配置能及时生效，
+        笔记本合盖几小时后再打开，也会马上补查，而不是接着数完剩下的几分钟。
+        """
+        finished, jitter = self._clock(), random.uniform(0.9, 1.1)  # noqa: S311
+        self.next_at = self.next_check(result, finished, jitter)
+        if on_result:
+            on_result(result)
+        self._sleep(lambda: self.next_check(result, finished, jitter))
+
+    def _sleep(self, until: Callable[[], float]) -> None:
+        latest = self._clock()
+        while not self._hurry.is_set():
+            self.next_at = until()
+            now = self._clock()
+            # 开机校时可能把钟往回拨几个小时，那样算出来的时间不能当真
+            if now >= self.next_at or now < latest - 60:
+                break
+            latest = now
+            self._hurry.wait(min(self.next_at - now, 30))
+
+    def next_check(self, result: Result, finished: float, jitter: float = 1.0) -> float:
+        """上一次检查在 ``finished`` 时结束，下一次应当在什么时候。"""
+        state = self.store.load()
+        until_active = self.config.monitor.seconds_until_active(finished)
+        if until_active:
+            delay = min(until_active, KEEP_ALIVE_SECONDS)
+        else:
+            delay = self.config.monitor.interval_minutes * 60 * jitter
+        if result.status is Status.UNREACHABLE:
+            delay *= min(2 ** max(state.failures - 1, 0), 6)
+        elif result.status is Status.BUSY:
+            delay = max(delay, state.busy_until - finished)
+        expires = state.session.token_expires_at if state.session else None
+        if result.ok and expires and expires > finished:  # 赶在 token 过期之前续上
+            delay = min(delay, max(expires - finished - 60, 60))
+        return finished + delay
+
+
+def _suddenly_empty(before: Snapshot, now: Snapshot) -> bool:
+    """成绩单一下子全空了，多半是教务系统出错。辅修还在也一样，主修不会整个消失。"""
+    main_before, main_now = (
+        any(course.program == MAIN_PROGRAM for course in snapshot.courses)
+        for snapshot in (before, now)
+    )
+    return (main_before and not main_now) or bool(before.courses and not now.courses)
+
+
+def _has_newer_login(latest: State, used: State) -> bool:
+    before = used.session.login_at if used.session else 0.0
+    return latest.session is not None and latest.session.login_at > before

@@ -1,0 +1,63 @@
+"""全部业务异常。消息直接面向用户，所以写中文，并尽量带上下一步该做什么。"""
+
+from __future__ import annotations
+
+
+class RucScoreError(Exception):
+    """所有可预期错误的基类；``exit_code`` 是命令行的退出码。"""
+
+    exit_code = 1
+
+
+class ConfigError(RucScoreError):
+    exit_code = 2
+
+
+class StateError(RucScoreError):
+    """状态文件损坏，或密钥不匹配。"""
+
+    exit_code = 2
+
+
+class LoginRequired(RucScoreError):
+    """登录态彻底失效，必须由本人重新登录。"""
+
+    exit_code = 3
+
+
+class LoginFailed(RucScoreError):
+    """登录过程中被拒绝，例如验证码错误、账号不一致。"""
+
+    exit_code = 3
+
+
+class AccountMismatch(LoginFailed):
+    """登录成功了，但不是这里绑定的那个学号。"""
+
+
+class NetworkError(RucScoreError):
+    """学校服务器连不上，或返回了网关错误。通常过一会儿就好。"""
+
+    exit_code = 4
+
+
+class ApiError(RucScoreError):
+    """教务系统返回了业务错误码。"""
+
+    exit_code = 4
+
+    def __init__(self, code: str, message: str) -> None:
+        super().__init__(f"教务系统返回错误：{message}（{code}）")
+        self.code = code
+
+
+class SessionExpired(ApiError):
+    """教务 token 失效。客户端内部会先尝试静默续期，调用方一般见不到它。"""
+
+
+class SessionConflict(ApiError):
+    """同一账号正在别处使用。此时应当让路，而不是抢着登录把本人挤下线。"""
+
+
+class NotifyError(RucScoreError):
+    """某个通知渠道发送失败。"""

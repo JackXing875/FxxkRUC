@@ -1,0 +1,98 @@
+# RUC-Score 的配置样例。
+#
+# 平时在面板的「设置」里改就行。需要手写的话：
+#   在自己的电脑或服务器上，保存为用户目录下的 .ruc-score/config.toml
+#   在 GitHub Actions 里，把内容放进名为 RUC_SCORE_CONFIG 的 Secret
+#
+# 下面写的都是默认值，只留下要改的几行即可。
+
+[monitor]
+interval_minutes = 10         # 每隔几分钟查一次，最小 3
+active_hours = "07:00-24:00"  # 只在这个时段（北京时间）查分，其余时间只维持登录
+ranking = true                # 同时查专业排名
+include_minor = false         # 包括辅修、双学位课程
+include_graduate = false      # 包括研究生课程
+
+[login]
+wait_minutes = 10             # 推送登录链接后，等待确认几分钟
+cooldown_hours = 6            # 两次推送登录链接至少间隔几小时
+
+[privacy]
+detail = "full"               # 通知里写多少：full 含分数，course 只写课程名，minimal 只说有更新
+
+[web]
+host = "127.0.0.1"            # 改成 "0.0.0.0" 后，其他设备也能打开面板
+port = 8765
+token = ""                    # 访问口令。在 Linux 上或允许其他设备访问时必须有，留空会自动生成
+
+# ---- 通知渠道 ----
+#
+# 用哪个就去掉哪一段的注释，可以同时用几个。
+# 每一段都可以加一行 detail，单独决定这个渠道写多少内容，例如 detail = "course"。
+
+# 邮件。以 QQ 邮箱为例：设置 → 账号 → 开启 POP3/SMTP 服务，得到授权码
+# [[notify]]
+# type = "email"
+# user = "123456@qq.com"
+# password = "授权码，不是邮箱登录密码"
+# to = "123456@qq.com"        # 可选，留空就发给自己，多个用逗号分隔
+# host = "smtp.qq.com"        # 可选，常见邮箱会自动识别
+# port = 465                  # 可选，465 为 SSL，587 为 STARTTLS
+
+# PushPlus。在 pushplus.plus 微信扫码登录，复制 token
+# [[notify]]
+# type = "pushplus"
+# token = "你的 token"
+# topic = "群组编码"          # 可选，一对多推送时填写
+
+# Server 酱。在 sct.ftqq.com 或 sc3.ft07.com 微信扫码登录，复制 SendKey
+# [[notify]]
+# type = "serverchan"
+# key = "SCT 或 sctp 开头的 SendKey"
+
+# 企业微信机器人。群设置 → 群机器人 → 添加，复制 Webhook 地址
+# [[notify]]
+# type = "wecom"
+# webhook = "https://qyapi.weixin.qq.com/cgi-bin/webhook/send?key=..."
+
+# 飞书机器人。群设置 → 群机器人 → 自定义机器人，复制 Webhook 地址
+# [[notify]]
+# type = "feishu"
+# webhook = "https://open.feishu.cn/open-apis/bot/v2/hook/..."
+# secret = "签名密钥"         # 可选，勾选了「签名校验」时填写
+
+# 钉钉机器人。群设置 → 机器人 → 自定义，安全设置选「加签」
+# [[notify]]
+# type = "dingtalk"
+# webhook = "https://oapi.dingtalk.com/robot/send?access_token=..."
+# secret = "SEC 开头的加签密钥"
+
+# Bark（iOS）。复制 App 首页显示的推送地址
+# [[notify]]
+# type = "bark"
+# key = "https://api.day.app/你的Key/"
+# server = "https://api.day.app"  # 可选，自建服务器时填写
+
+# Telegram。找 BotFather 创建机器人并给它发条消息，再用 userinfobot 查自己的 chat_id
+# [[notify]]
+# type = "telegram"
+# token = "机器人的 token"
+# chat_id = "你的 chat_id"
+# server = "https://api.telegram.org"  # 可选，反向代理时填写
+
+# ntfy。安装客户端并订阅一个别人猜不到的主题名
+# [[notify]]
+# type = "ntfy"
+# topic = "一个别人猜不到的主题名"
+# server = "https://ntfy.sh"  # 可选，自建服务器时填写
+# token = "访问令牌"          # 可选
+
+# 自定义 Webhook。任何能接收 JSON 的地址
+# [[notify]]
+# type = "webhook"
+# url = "https://example.com/hook"
+# token = "Bearer 令牌"       # 可选
+
+# 桌面通知。在运行程序的电脑上弹出，不需要设置
+# [[notify]]
+# type = "desktop"

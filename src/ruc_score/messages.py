@@ -1,0 +1,220 @@
+"""把事件写成通知。每条通知同时生成纯文本、Markdown 和 HTML 三个版本。"""
+
+from __future__ import annotations
+
+from datetime import datetime
+from functools import lru_cache
+from typing import Any
+
+from jinja2 import Environment, PackageLoader
+
+from ruc_score.config import CHINA
+from ruc_score.diff import Change
+from ruc_score.grading import format_point, letter
+from ruc_score.models import Course, Snapshot
+from ruc_score.notify import Compose, Message
+
+SCORE_PAGE = "https://jw.ruc.edu.cn/Njw2017/index.html#/student/course-score-search/"
+
+
+def grades_changed(changes: list[Change], before: Snapshot, after: Snapshot) -> Compose:
+    def compose(detail: str) -> Message:
+        title = _headline(changes, detail)
+        if detail == "minimal":
+            return _message(title, ["登录教务系统查看详情。"], url=SCORE_PAGE, urgent=True)
+        full = detail == "full"
+        lines = [line for change in changes for line in describe_change(change, full)]
+        facts = _facts(before, after) if full else []
+        return _message(
+            title,
+            lines + ([""] + [f"{label}：{value}" for label, value in facts] if facts else []),
+            url=SCORE_PAGE,
+            urgent=True,
+            changes=[_change_view(change, full) for change in changes],
+            facts=facts,
+        )
+
+    return compose
+
+
+def monitoring_started(snapshot: Snapshot) -> Compose:
+    def compose(detail: str) -> Message:
+        released = sum(course.released for course in snapshot.courses)
+        lines = [f"已记录现有的 {released} 门课程成绩，之后有变动会第一时间通知你。"]
+        facts = [("当前绩点", f"{snapshot.gpa:.2f}")] if detail == "full" and snapshot.gpa else []
+        return _message("成绩监控已开始运行", lines, facts=facts)
+
+    return compose
+
+
+def login_needed(link: str, image: bytes, minutes: float) -> Compose:
+    lines = [
+        "教务系统的登录已过期，暂时无法查分。",
+        f"请在 {minutes:g} 分钟内，于微信中打开下面的链接并确认登录：",
+        link,
+        "如果不是在微信里看到这条消息，把链接发给「文件传输助手」再点开即可。",
+    ]
+    markdown = "\n\n".join([lines[0], lines[1], f"[点此确认登录]({link})", lines[3]])
+    return lambda _: _message(
+        "需要重新登录教务系统", lines, markdown=markdown, url=link, urgent=True, image=image
+    )
+
+
+def login_expired_hint(how: str) -> Compose:
+    return lambda _: _message(
+        "需要重新登录教务系统", ["教务系统的登录已过期，暂时无法查分。", how], urgent=True
+    )
+
+
+def evaluation_pending() -> Compose:
+    return lambda _: _message(
+        "有课程还没有评教",
+        ["教务系统会隐藏未评教课程的成绩。完成评教之后，这些成绩才会显示出来。"],
+        url=SCORE_PAGE,
+    )
+
+
+def outage(reason: str, failures: int) -> Compose:
+    return lambda _: _message(
+        "暂时查不了成绩",
+        [f"已连续 {failures} 次查询失败：{reason}", "会继续自动重试，恢复后照常提醒，无需处理。"],
+    )
+
+
+def monitoring_broken(reason: str) -> Compose:
+    return lambda _: _message(
+        "成绩监控出错了",
+        [
+            f"程序连续几次出错：{reason}",
+            "它会继续重试。请运行 `ruc-score doctor` 看看是哪里的问题。",
+        ],
+    )
+
+
+def test_message() -> Compose:
+    now = datetime.now(CHINA).strftime("%m-%d %H:%M")
+    return lambda _: _message("测试通知", [f"收到这条消息，说明通知渠道配置正确。（{now}）"])
+
+
+# ---- 内容 ----
+
+
+def _headline(changes: list[Change], detail: str) -> str:
+    if detail == "minimal":
+        return "有新的成绩动态"
+    if len(changes) == 1:
+        change = changes[0]
+        name = change.course.name
+        if change.kind == "removed":
+            return f"成绩被撤回：{name}"
+        if change.kind == "changed":
+            return f"成绩有变动：{name}"
+        score = change.course.score
+        if detail == "full" and score:
+            return f"出分了：{name} {score}"
+        return f"出分了：{name}" if score else f"分项成绩已公布：{name}"
+    title, first = "成绩更新", changes[0]
+    if all(change.kind == "new" for change in changes):
+        released = [change for change in changes if change.course.score]
+        title = "出分了" if released else "分项成绩已公布"
+        first = (released or changes)[0]
+    return f"{title}：{first.course.name} 等 {len(changes)} 门"
+
+
+def describe_change(change: Change, full: bool = True) -> list[str]:
+    """把一条变动写成一两行文字。"""
+    course = change.course
+    if not full:
+        return [f"· {course.name}"]
+    if change.kind == "removed":
+        return [f"· {course.name}：成绩被撤回，此前为 {course.score or '未公布'}"]
+    if change.kind == "changed":
+        parts = [f"{f.label} {f.old or '无'} → {f.new or '无'}" for f in change.fields]
+        return [f"· {course.name}：{'，'.join(parts)}"]
+    lines = [f"· {course.name}：{_score_text(course)}"]
+    if course.items:
+        lines.append("  " + "，".join(f"{name} {value}" for name, value in course.items.items()))
+    return lines
+
+
+def _score_text(course: Course) -> str:
+    if not course.score:
+        return "总评未公布"
+    notes = [letter(course.score)]
+    if course.point is not None:
+        notes.append(f"绩点 {format_point(course.point)}")
+    if course.credit:
+        notes.append(f"{course.credit:g} 学分")
+    if course.flag and course.flag not in {"正常", "初修"}:
+        notes.append(course.flag)
+    notes = [note for note in notes if note]
+    return course.score + (f"（{'，'.join(notes)}）" if notes else "")
+
+
+def _facts(before: Snapshot, after: Snapshot) -> list[tuple[str, str]]:
+    facts = []
+    if after.gpa is not None:
+        old = f"{before.gpa:.3f}" if before.gpa is not None else ""
+        new = f"{after.gpa:.3f}"
+        facts.append(("总绩点", f"{old} → {new}" if old and old != new else new))
+    if after.rank and after.rank.major:
+        old = before.rank.major if before.rank else ""
+        new = after.rank.major
+        facts.append(("专业排名", f"{old} → {new}" if old and old != new else new))
+    return facts
+
+
+def _change_view(change: Change, full: bool) -> dict[str, Any]:
+    course = change.course
+    return {
+        "kind": change.kind,
+        "name": course.name,
+        "meta": " · ".join(filter(None, (course.semester, course.teacher))),
+        "score": course.score if full else "",
+        "letter": letter(course.score) if full else "",
+        "note": _score_text(course).partition("（")[2].rstrip("）")
+        if full and course.score
+        else "",
+        "items": list(course.items.items()) if full else [],
+        "fields": list(change.fields) if full and change.kind == "changed" else [],
+    }
+
+
+# ---- 排版 ----
+
+
+def _message(
+    title: str,
+    lines: list[str],
+    *,
+    markdown: str = "",
+    url: str = "",
+    urgent: bool = False,
+    image: bytes = b"",
+    changes: list[dict[str, Any]] | None = None,
+    facts: list[tuple[str, str]] | None = None,
+) -> Message:
+    return Message(
+        title=title,
+        text="\n".join(lines),
+        markdown=markdown or "\n\n".join(line for line in lines if line),
+        html=_template().render(
+            title=title,
+            lines=[] if changes else [line for line in lines if line != url],
+            changes=changes or [],
+            facts=facts or [],
+            url=url,
+            action="在微信中确认登录" if image else "打开教务系统",
+            has_qrcode=bool(image),
+            sent_at=datetime.now(CHINA).strftime("%Y-%m-%d %H:%M"),
+        ),
+        url=url,
+        urgent=urgent,
+        image=image,
+    )
+
+
+@lru_cache(maxsize=1)
+def _template() -> Any:
+    env = Environment(loader=PackageLoader("ruc_score", "templates"), autoescape=True)
+    return env.get_template("message.html")

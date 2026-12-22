@@ -1,0 +1,30 @@
+name: 报告问题
+description: 查不了成绩、收不到通知、面板显示不对等
+labels: [bug]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        **请不要贴出成绩、学号、登录链接、token 和通知渠道的密钥。** 截图也请先打码。
+  - type: textarea
+    id: what
+    attributes:
+      label: 发生了什么
+      description: 你做了什么，结果怎样，原本希望怎样。有报错就原样贴上。
+    validations:
+      required: true
+  - type: textarea
+    id: doctor
+    attributes:
+      label: ruc-score doctor 的输出
+      description: 包含版本号，以及网络、学校接口、登录和配置的检查结果，不含成绩和学号。
+      render: text
+    validations:
+      required: true
+  - type: dropdown
+    id: where
+    attributes:
+      label: 运行方式
+      options: [自己的电脑, 服务器, Docker, GitHub Actions]
+    validations:
+      required: true

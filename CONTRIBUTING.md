@@ -1,0 +1,69 @@
+# 参与开发
+
+## 准备环境
+
+需要 Python 3.10 以上。
+
+```
+git clone https://github.com/JackXing875/FxxkRUC.git
+cd FxxkRUC
+python -m venv .venv
+```
+
+激活虚拟环境（Windows 用 `.venv\Scripts\activate`，其他系统用 `source .venv/bin/activate`），然后：
+
+```
+python -m pip install --upgrade pip
+pip install --editable . --group dev
+```
+
+开发时不需要学校的账号：
+
+- `ruc-score web --demo` 用虚构的数据打开面板。
+- 测试访问的是 [tests/fake_ruc.py](tests/fake_ruc.py)，一个假的学校服务器，登录和查询的行为照着真的写。
+
+## 提交之前
+
+```
+pytest -n auto
+ruff check .
+ruff format .
+mypy
+```
+
+改了行为就加上测试，改了用法就同步修改文档。[tests/test_docs.py](tests/test_docs.py) 会检查文档里的命令、链接和配置样例还对不对得上。
+
+## 代码在哪里
+
+| 位置 | 内容 |
+| --- | --- |
+| `src/ruc_score/client/` | 登录和查询，和学校的网站打交道只在这里 |
+| `src/ruc_score/models.py`、`grading.py` | 把学校返回的数据整理成课程、学期；绩点换算 |
+| `src/ruc_score/diff.py` | 比较两次成绩，得出变动 |
+| `src/ruc_score/monitor.py` | 什么时候查、失败了怎么办、登录过期怎么恢复 |
+| `src/ruc_score/notify/`、`messages.py` | 通知渠道；通知的内容 |
+| `src/ruc_score/storage.py` | 加密的状态文件 |
+| `src/ruc_score/web/` | 面板。`static/` 里的文件由浏览器直接加载，没有构建步骤 |
+
+## 常见的改动
+
+**加一个通知渠道**：在 `notify/push.py` 里写一个 `Channel` 的子类，声明它需要哪些选项，再加进 `notify/__init__.py` 的列表。设置页面和配置检查会自动支持。最后在 [config.example.toml](config.example.toml) 里补一段样例。
+
+**学校的网站又改版了**：先运行 `ruc-score doctor`，看是哪一项失败。接口地址变了，程序会自己去学校的接口表里找；登录页或返回的数据变了，就对照 [docs/api.md](docs/api.md) 修改 `client/`，并同步修改 `tests/fake_ruc.py`。
+
+## 几条原则
+
+- **不绕过验证码**。登录这一步必须由本人完成。
+- **不保存密码**。
+- **日志和报错里不能出现成绩、学号、token 和通知渠道的密钥**。公开仓库的 Actions 日志谁都能看。
+- **不给学校的服务器添麻烦**。不要缩短最小间隔，出错时要拉长间隔。
+- **测试和截图里的数据必须是虚构的**。
+
+## 发布新版本
+
+以下由维护者操作。第一次发布之前，先在仓库的 Settings 里打开 Private vulnerability reporting，[SECURITY.md](SECURITY.md) 里说的上报入口才会出现。
+
+1. 修改 `src/ruc_score/__init__.py` 里的版本号，在 [CHANGELOG.md](CHANGELOG.md) 里写好这一版的内容。
+2. 推送同名的标签，例如 `v2.0.1`。[release.yml](.github/workflows/release.yml) 会构建安装包，发布到 GitHub Releases。
+
+想同时发布到 PyPI，先做一次设置：在 PyPI 上把这个仓库添加为 Trusted Publisher（工作流填 `release.yml`，环境填 `pypi`），再在仓库的 Settings → Secrets and variables → Actions → Variables 里添加 `PUBLISH_TO_PYPI`，值为 `true`。

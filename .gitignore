@@ -1,0 +1,22 @@
+# Python
+__pycache__/
+*.egg-info/
+.venv/
+venv/
+build/
+dist/
+.mypy_cache/
+.pytest_cache/
+.ruff_cache/
+
+# 个人数据：配置、密钥、加密的成绩，绝对不要提交
+.ruc-score/
+.env
+config.toml
+state.enc
+key
+
+# 编辑器与系统
+.idea/
+.vscode/
+.DS_Store

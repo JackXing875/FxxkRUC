@@ -1,0 +1,182 @@
+"""面板的 HTTP 接口。
+
+面板能看到成绩、能登录教务系统，所以默认只听本机，并且：
+
+* 检查 Host，防止恶意网页通过 DNS 重绑定访问本机端口；
+* 修改类请求必须带自定义请求头，跨站页面发不出来；
+* 在多人共用的服务器上，或者开放给其他设备时，必须先输入访问口令。
+"""
+
+from __future__ import annotations
+
+import mimetypes
+import secrets
+from typing import Any
+from urllib.parse import urlsplit
+
+from flask import Flask, Response, jsonify, request
+
+from ruc_score.errors import AccountMismatch, RucScoreError
+from ruc_score.export import to_csv, to_json
+from ruc_score.web.panel import Panel, wait_a_moment
+
+LOCAL_HOSTS = {"localhost", "127.0.0.1", "::1"}
+HEADER = "X-RUC-Score"
+COOKIE = "ruc_score"
+_OPEN = {"/api/auth", "/api/panel"}
+_POLICY = "default-src 'self'; img-src 'self' data:; base-uri 'none'; frame-ancestors 'none'"
+
+
+def create_app(panel: Panel) -> Flask:
+    # Windows 上，这几种类型是从注册表里读的，可能被别的软件改坏，那样浏览器会拒绝运行脚本
+    for kind, suffix in (
+        ("text/javascript", ".js"),
+        ("text/css", ".css"),
+        ("image/svg+xml", ".svg"),
+    ):
+        mimetypes.add_type(kind, suffix)
+
+    app = Flask(__name__)
+    app.config["SEND_FILE_MAX_AGE_DEFAULT"] = 0  # 升级之后页面要立刻换成新的
+    app.config["MAX_CONTENT_LENGTH"] = 256 * 1024
+
+    def authorized() -> bool:
+        given = request.cookies.get(COOKIE, "")
+        return not panel.token or secrets.compare_digest(given.encode(), panel.token.encode())
+
+    @app.before_request
+    def guard() -> tuple[Response, int] | None:
+        host = urlsplit(f"//{request.host}").hostname
+        if not panel.token and host not in LOCAL_HOSTS:
+            return _error("面板只接受来自本机的访问", 403)
+        if request.method not in {"GET", "HEAD"} and request.headers.get(HEADER) != "1":
+            return _error("请在面板页面里操作", 403)
+        needs_token = request.path.startswith("/api/") and request.path not in _OPEN
+        if needs_token and not authorized():
+            return _error("请输入访问口令", 401)
+        return None
+
+    @app.after_request
+    def harden(response: Response) -> Response:
+        response.headers["Content-Security-Policy"] = _POLICY
+        response.headers["X-Content-Type-Options"] = "nosniff"
+        response.headers["Referrer-Policy"] = "no-referrer"
+        response.headers["Cross-Origin-Resource-Policy"] = "same-origin"
+        if request.path.startswith("/api/"):
+            response.headers["Cache-Control"] = "no-store"
+        return response
+
+    @app.errorhandler(RucScoreError)
+    def explain(exc: RucScoreError) -> tuple[Response, int]:
+        return _error(str(exc), 400, "account_mismatch" if isinstance(exc, AccountMismatch) else "")
+
+    @app.get("/")
+    def index() -> Response:
+        return app.send_static_file("index.html")
+
+    @app.post("/api/auth")
+    def auth() -> Response | tuple[Response, int]:
+        given = str(_body().get("token", ""))
+        if not panel.token or not secrets.compare_digest(given.encode(), panel.token.encode()):
+            wait_a_moment()
+            return _error("口令不对", 401)
+        response = jsonify(ok=True)
+        response.set_cookie(
+            COOKIE,
+            panel.token,
+            max_age=90 * 86400,
+            httponly=True,
+            samesite="Strict",
+            secure=request.is_secure,
+        )
+        return response
+
+    @app.get("/api/panel")
+    def identify() -> Response:
+        return Response(panel.id, mimetype="text/plain")
+
+    # ---- 查看 ----
+
+    @app.get("/api/state")
+    def state() -> Response:
+        return jsonify(panel.view())
+
+    @app.post("/api/check")
+    def check() -> Response:
+        panel.monitor.check_soon()
+        return jsonify(ok=True)
+
+    @app.post("/api/quit")
+    def leave() -> Response:
+        panel.leaving.set()
+        return jsonify(ok=True)
+
+    @app.post("/api/seen")
+    def seen() -> Response:
+        panel.mark_seen()
+        return jsonify(ok=True)
+
+    @app.get("/api/export.<kind>")
+    def export(kind: str) -> Response | tuple[Response, int]:
+        snapshot = panel.monitor.store.load().snapshot
+        if snapshot is None or kind not in {"csv", "json"}:
+            return _error("还没有成绩可以导出", 404)
+        body = to_csv(snapshot) if kind == "csv" else to_json(snapshot)
+        response = Response(body, mimetype="text/csv" if kind == "csv" else "application/json")
+        response.headers["Content-Disposition"] = f"attachment; filename=ruc-score.{kind}"
+        return response
+
+    # ---- 登录 ----
+
+    @app.post("/api/login/wechat")
+    def start_wechat() -> Response:
+        return jsonify(panel.start_wechat(bool(_body().get("switch"))))
+
+    @app.get("/api/login/wechat")
+    def poll_wechat() -> Response:
+        return jsonify(panel.poll_wechat())
+
+    @app.post("/api/login/password/start")
+    def start_password() -> Response:
+        return jsonify(panel.start_password(bool(_body().get("switch"))))
+
+    @app.post("/api/login/captcha")
+    def captcha() -> Response:
+        return jsonify(panel.refresh_captcha())
+
+    @app.post("/api/login/password")
+    def submit_password() -> Response:
+        body = _body()
+        fields = (str(body.get(name, "")) for name in ("username", "password", "captcha"))
+        return jsonify(panel.submit_password(*fields))
+
+    @app.post("/api/logout")
+    def logout() -> Response:
+        panel.logout()
+        return jsonify(ok=True)
+
+    # ---- 设置 ----
+
+    @app.get("/api/settings")
+    def settings() -> Response:
+        return jsonify(panel.settings())
+
+    @app.put("/api/settings")
+    def save_settings() -> Response:
+        return jsonify(panel.save_settings(_body()))
+
+    @app.post("/api/notify/test")
+    def test_channel() -> Response:
+        panel.test_channel(_body())
+        return jsonify(ok=True)
+
+    return app
+
+
+def _body() -> dict[str, Any]:
+    data = request.get_json(silent=True)
+    return data if isinstance(data, dict) else {}
+
+
+def _error(message: str, status: int, code: str = "") -> tuple[Response, int]:
+    return jsonify(error=message, code=code), status

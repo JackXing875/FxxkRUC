@@ -1,0 +1,71 @@
+# 用 GitHub Actions 定时查分。配置方法见 docs/github-actions.md。
+name: 查分
+
+on:
+  schedule:
+    # 时间是 UTC，只在出分的月份运行：1、2、6、7、12 月。
+    # 北京时间 7:00 到 24:00 每 20 分钟查一次；夜里每小时续一次登录。
+    - cron: "7,27,47 23,0-15 * 1,2,6,7,12 *"
+    - cron: "37 16-22 * 1,2,6,7,12 *"
+  workflow_dispatch:
+    inputs:
+      diagnose:
+        description: 只诊断网络、登录和配置，不查分
+        type: boolean
+        default: false
+
+# 状态文件只有一份，两次运行不能同时改它
+concurrency:
+  group: ruc-score
+
+permissions:
+  contents: write # 把加密的状态保存到 ruc-score-state 分支
+
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    env:
+      RUC_SCORE_HOME: ${{ github.workspace }}/.ruc-score
+      RUC_SCORE_KEY: ${{ secrets.RUC_SCORE_KEY }}
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: actions/setup-python@v7
+        with:
+          python-version: "3.13"
+          cache: pip
+          cache-dependency-path: pyproject.toml
+
+      - run: pip install --quiet .
+
+      - name: 取回状态
+        if: env.RUC_SCORE_KEY != ''
+        run: bash scripts/ci-state.sh pull
+
+      - name: 查分
+        run: ruc-score ${{ inputs.diagnose && 'doctor' || 'check --ci' }}
+        env:
+          RUC_SCORE_SESSION: ${{ secrets.RUC_SCORE_SESSION }}
+          RUC_SCORE_CONFIG: ${{ secrets.RUC_SCORE_CONFIG }}
+          # 通知渠道，用哪个就在仓库的 Secrets 里加哪个
+          MAIL_USER: ${{ secrets.MAIL_USER }}
+          MAIL_PASS: ${{ secrets.MAIL_PASS }}
+          MAIL_HOST: ${{ secrets.MAIL_HOST }}
+          RECEIVER: ${{ secrets.RECEIVER }}
+          PUSHPLUS_TOKEN: ${{ secrets.PUSHPLUS_TOKEN }}
+          SERVERCHAN_KEY: ${{ secrets.SERVERCHAN_KEY }}
+          WECOM_WEBHOOK: ${{ secrets.WECOM_WEBHOOK }}
+          FEISHU_WEBHOOK: ${{ secrets.FEISHU_WEBHOOK }}
+          FEISHU_SECRET: ${{ secrets.FEISHU_SECRET }}
+          DINGTALK_WEBHOOK: ${{ secrets.DINGTALK_WEBHOOK }}
+          DINGTALK_SECRET: ${{ secrets.DINGTALK_SECRET }}
+          BARK_KEY: ${{ secrets.BARK_KEY }}
+          TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
+          TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
+          NTFY_TOPIC: ${{ secrets.NTFY_TOPIC }}
+          WEBHOOK_URL: ${{ secrets.WEBHOOK_URL }}
+
+      - name: 保存状态
+        if: "!cancelled() && env.RUC_SCORE_KEY != ''"
+        run: bash scripts/ci-state.sh push

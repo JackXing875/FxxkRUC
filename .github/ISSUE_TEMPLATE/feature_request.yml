@@ -1,0 +1,15 @@
+name: 提建议
+description: 新功能、新的通知渠道，或者让现有功能更好用
+labels: [enhancement]
+body:
+  - type: textarea
+    id: need
+    attributes:
+      label: 你想解决什么问题
+      description: 说说在什么情况下会用到，比直接说怎么做更有帮助。
+    validations:
+      required: true
+  - type: textarea
+    id: idea
+    attributes:
+      label: 有想好的做法吗
