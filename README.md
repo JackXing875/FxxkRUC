@@ -39,6 +39,8 @@
 
 ## 开始使用
 
+目前支持 Windows 和 Linux，还没有正式支持 macOS。
+
 需要 [Python](https://www.python.org/downloads/) 3.10 或更高版本。在 Windows 上安装时，记得勾选「Add python.exe to PATH」。
 
 ```

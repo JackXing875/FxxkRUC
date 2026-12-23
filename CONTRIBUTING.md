@@ -51,6 +51,8 @@ mypy
 
 **学校的网站又改版了**：先运行 `ruc-score doctor`，看是哪一项失败。接口地址变了，程序会自己去学校的接口表里找；登录页或返回的数据变了，就对照 [docs/api.md](docs/api.md) 修改 `client/`，并同步修改 `tests/fake_ruc.py`。
 
+**支持 macOS**：开机自启（`autostart.py`）和桌面通知（`notify/desktop.py`）已经写了 macOS 的做法，但没有在真的 Mac 上试过。先在 [ci.yml](.github/workflows/ci.yml) 的测试矩阵里加回 `macos-latest`，再在 Mac 上照着 README 走一遍。
+
 ## 几条原则
 
 - **不绕过验证码**。登录这一步必须由本人完成。
