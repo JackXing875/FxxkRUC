@@ -60,8 +60,10 @@ def serve(config: Config, *, open_browser: bool = True, demo: bool = False) -> N
             panel.stop()
             if not demo:
                 record.unlink(missing_ok=True)
-            # 套接字要在服务器自己的线程里关
-            server.trigger.pull_trigger(server.close)
+            # 套接字要在服务器自己的线程里关。这时可能还有回复没收尾，它再报错也没有意义
+            logging.getLogger("waitress").disabled = True
+            with contextlib.suppress(OSError):
+                server.trigger.pull_trigger(server.close)
         log.info("面板已停止")
 
 

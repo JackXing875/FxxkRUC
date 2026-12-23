@@ -2,7 +2,9 @@
 
 from __future__ import annotations
 
+import re
 from collections import Counter
+from collections.abc import Iterable
 from dataclasses import asdict, dataclass, field, replace
 from typing import Any
 
@@ -11,6 +13,7 @@ from ruc_score.grading import summarize, to_number
 
 DEFAULT_ITEMS = {"1": "平时", "2": "期中", "3": "期末"}
 MAIN_PROGRAM = "主修"
+_SEMESTER = re.compile(r"\d\d(\d\d)-\d\d(\d\d)学年([秋春夏])")
 
 
 @dataclass(frozen=True)
@@ -33,8 +36,18 @@ class Course:
     program: str = MAIN_PROGRAM
 
     @property
+    def identity(self) -> tuple[str, str, str, str]:
+        """成绩重新录入以后编号可能会变，靠它认出是同一门课。"""
+        return self.program, self.semester, self.name, self.teacher
+
+    @property
     def released(self) -> bool:
         return bool(self.score)
+
+    @property
+    def failed(self) -> bool:
+        """没及格。成绩不一定是数字，也可能就写着「不合格」。"""
+        return self.point == 0 or self.score in {"F", "不及格", "不合格", "不通过", "未通过"}
 
 
 @dataclass(frozen=True)
@@ -48,7 +61,7 @@ class Semester:
 
 @dataclass(frozen=True)
 class Term:
-    """一个学期的主修课程，以及它们参与绩点计算的部分。"""
+    """一个学期里算进总绩点的课程，以及它们参与绩点计算的部分。"""
 
     name: str
     courses: tuple[Course, ...]
@@ -89,8 +102,14 @@ class Snapshot:
     """有课程没完成评教，教务系统会因此隐藏部分成绩。"""
 
     @property
+    def counted(self) -> tuple[Course, ...]:
+        """算进总绩点的课：只有主修；一门主修都没有时（比如读研究生），就全都算。"""
+        main = tuple(course for course in self.courses if course.program == MAIN_PROGRAM)
+        return main or self.courses
+
+    @property
     def gpa(self) -> float | None:
-        """总平均学分绩点，只算主修。"""
+        """总平均学分绩点。"""
         terms = self.terms()
         credits = sum(term.gpa_credits for term in terms)
         return sum(term.points for term in terms) / credits if credits else None
@@ -102,9 +121,8 @@ class Snapshot:
         还没出分的学期，汇总可能是空的，那一个学期就按课程自己算。
         """
         groups: dict[str, list[Course]] = {}
-        for course in self.courses:
-            if course.program == MAIN_PROGRAM:
-                groups.setdefault(course.semester, []).append(course)
+        for course in self.counted:
+            groups.setdefault(course.semester, []).append(course)
         official = {semester.name: semester for semester in self.semesters}
         names = dict.fromkeys([*official, *groups])
         if groups.keys() - official.keys() and official.keys() - groups.keys():
@@ -256,3 +274,21 @@ def _points_are_weighted(rows: list[dict[str, Any]]) -> bool:
         elif value > 4:
             votes += 1
     return votes > 0
+
+
+def short_name(semester: str) -> str:
+    """``2025-2026学年秋季学期`` → ``25 秋``；春季和夏季学期属于后一个年份。认不出的照原样。"""
+    match = _SEMESTER.match(semester)
+    if not match:
+        return semester
+    first, second, season = match.groups()
+    return f"{first if season == '秋' else second} {season}"
+
+
+def in_order(semesters: Iterable[str]) -> list[str]:
+    """把学期去重，按时间先后排。只要有一个认不出来，就保持原来的顺序。"""
+    names = list(dict.fromkeys(semesters))
+    found = [match for name in names if (match := _SEMESTER.match(name))]
+    if len(found) < len(names):
+        return names
+    return [m.string for m in sorted(found, key=lambda m: (m[1], "秋春夏".index(m[3])))]

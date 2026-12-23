@@ -191,7 +191,7 @@ def _check_ci(config: Config) -> None:
     manual = os.environ.get("GITHUB_EVENT_NAME") == "workflow_dispatch"
     monitor = Monitor(config, on_login_prompt=on_prompt if manual else None)
     if monitor.login.adopt_exported():
-        print("已采用 RUC_SCORE_SESSION 中的登录态")
+        print("已采用 RUC_SCORE_SESSION 中的登录状态")
     if manual:
         with monitor.store.update() as state:
             state.login_prompted_at = None
@@ -258,7 +258,7 @@ def show(semester: str | None, as_json: bool) -> None:
     for name, courses in groups.items():
         console.print(_grade_table(name, courses))
     parts = [f"总绩点 {snapshot.gpa:.3f}"] if snapshot.gpa is not None else []
-    totals = summarize(snapshot.courses)
+    totals = summarize(snapshot.counted)
     if totals.average is not None:
         parts.append(f"加权平均分 {totals.average:.2f}")
     parts.append(f"学分 {totals.credits:g}")
@@ -302,7 +302,7 @@ def export(target: Path) -> None:
 
 @cli.command()
 def status() -> None:
-    """查看登录态与监控状态，不访问网络。"""
+    """查看登录状态和监控状态，不访问网络。"""
     config = load_config()
     state = config.store().load()
     table = Table.grid(padding=(0, 2))
@@ -418,7 +418,7 @@ def keygen() -> None:
 @cli.command("export-session")
 @click.option("--key", envvar="RUC_SCORE_KEY", help="云端使用的 RUC_SCORE_KEY。")
 def export_session_command(key: str | None) -> None:
-    """导出加密后的登录态，用作 GitHub Secret RUC_SCORE_SESSION。"""
+    """导出加密后的登录状态，用作 GitHub Secret RUC_SCORE_SESSION。"""
     config = load_config()
     state = config.store().load()
     if state.session is None:
@@ -432,7 +432,7 @@ def export_session_command(key: str | None) -> None:
 
 @cli.command()
 def doctor() -> None:
-    """逐项检查网络、学校接口、登录态和配置，排查问题时先运行它。"""
+    """逐项检查网络、学校接口、登录状态和配置，排查问题时先运行它。"""
     from ruc_score.doctor import run
 
     marks = {

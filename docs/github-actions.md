@@ -18,7 +18,7 @@ ruc-score login --password
 
 ## 第一步：建一个私有仓库
 
-打开[这个链接](https://github.com/new?template_owner=JackXing875&template_name=FxxkRUC&name=my-score&visibility=private)，确认选的是 **Private**，然后创建。
+打开[这个链接](https://github.com/new?template_owner=JackXing875&template_name=FxxkRUC&name=my-score&visibility=private)，确认模板是 `JackXing875/FxxkRUC`，可见性是 **Private**，然后创建。
 
 也可以用公开仓库：成绩是加密保存的，运行日志里也没有成绩和学号。但加密后的文件谁都能下载，所以还是推荐私有。
 

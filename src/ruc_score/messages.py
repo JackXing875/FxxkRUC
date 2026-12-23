@@ -9,9 +9,9 @@ from typing import Any
 from jinja2 import Environment, PackageLoader
 
 from ruc_score.config import CHINA
-from ruc_score.diff import Change
+from ruc_score.diff import Change, FieldChange
 from ruc_score.grading import format_point, letter
-from ruc_score.models import Course, Snapshot
+from ruc_score.models import Course, Snapshot, short_name
 from ruc_score.notify import Compose, Message
 
 SCORE_PAGE = "https://jw.ruc.edu.cn/Njw2017/index.html#/student/course-score-search/"
@@ -21,8 +21,11 @@ def grades_changed(changes: list[Change], before: Snapshot, after: Snapshot) -> 
     def compose(detail: str) -> Message:
         title = _headline(changes, detail)
         if detail == "minimal":
-            return _message(title, ["登录教务系统查看详情。"], url=SCORE_PAGE, urgent=True)
+            lines = ["登录教务系统查看详情。"]
+            return _message(title, lines, url=SCORE_PAGE, urgent=True, tone="news")
         full = detail == "full"
+        # 只有撤回和不及格时不铺红；没写分数的通知照样铺，免得颜色泄露了没及格
+        worth_red = any(not _withdrawn(c) and (not full or not c.course.failed) for c in changes)
         lines = [line for change in changes for line in describe_change(change, full)]
         facts = _facts(before, after) if full else []
         return _message(
@@ -30,6 +33,7 @@ def grades_changed(changes: list[Change], before: Snapshot, after: Snapshot) -> 
             lines + ([""] + [f"{label}：{value}" for label, value in facts] if facts else []),
             url=SCORE_PAGE,
             urgent=True,
+            tone="news" if worth_red else "plain",
             changes=[_change_view(change, full) for change in changes],
             facts=facts,
         )
@@ -40,8 +44,12 @@ def grades_changed(changes: list[Change], before: Snapshot, after: Snapshot) -> 
 def monitoring_started(snapshot: Snapshot) -> Compose:
     def compose(detail: str) -> Message:
         released = sum(course.released for course in snapshot.courses)
-        lines = [f"已记录现有的 {released} 门课程成绩，之后有变动会第一时间通知你。"]
-        facts = [("当前绩点", f"{snapshot.gpa:.2f}")] if detail == "full" and snapshot.gpa else []
+        lines = [
+            f"已记录现有的 {released} 门课程成绩，之后有变动会第一时间通知你。"
+            if released
+            else "现在还没有出分的课，一出分就通知你。"
+        ]
+        facts = [("总绩点", f"{snapshot.gpa:.2f}")] if detail == "full" and snapshot.gpa else []
         return _message("成绩监控已开始运行", lines, facts=facts)
 
     return compose
@@ -50,19 +58,28 @@ def monitoring_started(snapshot: Snapshot) -> Compose:
 def login_needed(link: str, image: bytes, minutes: float) -> Compose:
     lines = [
         "教务系统的登录已过期，暂时无法查分。",
-        f"请在 {minutes:g} 分钟内，于微信中打开下面的链接并确认登录：",
+        f"请在 {minutes:g} 分钟内，在微信里打开下面的链接并确认登录。",
         link,
-        "如果不是在微信里看到这条消息，把链接发给「文件传输助手」再点开即可。",
+        "如果不是在微信里看到这条消息，把链接发给「文件传输助手」再点开。",
     ]
     markdown = "\n\n".join([lines[0], lines[1], f"[点此确认登录]({link})", lines[3]])
     return lambda _: _message(
-        "需要重新登录教务系统", lines, markdown=markdown, url=link, urgent=True, image=image
+        "需要重新登录教务系统",
+        lines,
+        markdown=markdown,
+        url=link,
+        urgent=True,
+        image=image,
+        tone="stop",
     )
 
 
 def login_expired_hint(how: str) -> Compose:
     return lambda _: _message(
-        "需要重新登录教务系统", ["教务系统的登录已过期，暂时无法查分。", how], urgent=True
+        "需要重新登录教务系统",
+        ["教务系统的登录已过期，暂时无法查分。", how],
+        urgent=True,
+        tone="stop",
     )
 
 
@@ -102,23 +119,37 @@ def test_message() -> Compose:
 def _headline(changes: list[Change], detail: str) -> str:
     if detail == "minimal":
         return "有新的成绩动态"
-    if len(changes) == 1:
-        change = changes[0]
-        name = change.course.name
-        if change.kind == "removed":
-            return f"成绩被撤回：{name}"
-        if change.kind == "changed":
-            return f"成绩有变动：{name}"
-        score = change.course.score
-        if detail == "full" and score:
-            return f"出分了：{name} {score}"
-        return f"出分了：{name}" if score else f"分项成绩已公布：{name}"
-    title, first = "成绩更新", changes[0]
-    if all(change.kind == "new" for change in changes):
-        released = [change for change in changes if change.course.score]
+    released = [c for c in changes if c.kind == "new" and c.course.score]
+    parts = [c for c in changes if _only_items(c)]
+    first = changes[0]
+    if all(_withdrawn(change) for change in changes):
+        title = "成绩被撤回"
+    elif len(released) + len(parts) == len(changes):
         title = "出分了" if released else "分项成绩已公布"
-        first = (released or changes)[0]
-    return f"{title}：{first.course.name} 等 {len(changes)} 门"
+        first = (released or parts)[0]
+    else:
+        title = "成绩有变动" if len(changes) == 1 else "成绩更新"
+    if len(changes) > 1:
+        return f"{title}：{first.course.name} 等 {len(changes)} 门"
+    score = f" {first.course.score}" if released and detail == "full" else ""
+    return f"{title}：{first.course.name}{score}"
+
+
+def _withdrawn(change: Change) -> bool:
+    """整门课没了，或者课还在、最终成绩被清空了。"""
+    return change.kind == "removed" or any(
+        field.label == "最终成绩" and not field.new for field in change.fields
+    )
+
+
+def _only_items(change: Change) -> bool:
+    """总评还没出，只多了几项平时、期末这样的分数。"""
+    course = change.course
+    return (
+        change.kind != "removed"
+        and not course.score
+        and all(field.label in course.items and not field.old for field in change.fields)
+    )
 
 
 def describe_change(change: Change, full: bool = True) -> list[str]:
@@ -127,14 +158,19 @@ def describe_change(change: Change, full: bool = True) -> list[str]:
     if not full:
         return [f"· {course.name}"]
     if change.kind == "removed":
-        return [f"· {course.name}：成绩被撤回，此前为 {course.score or '未公布'}"]
+        before = f"，原来是 {course.score}" if course.score else ""
+        return [f"· {course.name}：成绩被撤回{before}"]
     if change.kind == "changed":
-        parts = [f"{f.label} {f.old or '无'} → {f.new or '无'}" for f in change.fields]
-        return [f"· {course.name}：{'，'.join(parts)}"]
+        return [f"· {course.name}：{'，'.join(map(_edit, change.fields))}"]
     lines = [f"· {course.name}：{_score_text(course)}"]
     if course.items:
         lines.append("  " + "，".join(f"{name} {value}" for name, value in course.items.items()))
     return lines
+
+
+def _edit(field: FieldChange) -> str:
+    now = field.new or "无"
+    return f"{field.label} {field.old} → {now}" if field.old else f"{field.label} {now}"
 
 
 def _score_text(course: Course) -> str:
@@ -169,9 +205,8 @@ def _change_view(change: Change, full: bool) -> dict[str, Any]:
     return {
         "kind": change.kind,
         "name": course.name,
-        "meta": " · ".join(filter(None, (course.semester, course.teacher))),
+        "meta": "，".join(filter(None, (short_name(course.semester), course.teacher))),
         "score": course.score if full else "",
-        "letter": letter(course.score) if full else "",
         "note": _score_text(course).partition("（")[2].rstrip("）")
         if full and course.score
         else "",
@@ -191,16 +226,19 @@ def _message(
     url: str = "",
     urgent: bool = False,
     image: bytes = b"",
+    tone: str = "plain",
     changes: list[dict[str, Any]] | None = None,
     facts: list[tuple[str, str]] | None = None,
 ) -> Message:
+    plain = [line.replace("`", "") for line in lines]  # 命令两边的反引号只有 Markdown 认得
     return Message(
         title=title,
-        text="\n".join(lines),
+        text="\n".join(plain),
         markdown=markdown or "\n\n".join(line for line in lines if line),
         html=_template().render(
             title=title,
-            lines=[] if changes else [line for line in lines if line != url],
+            tone=tone,
+            lines=[] if changes else [line for line in plain if line != url],
             changes=changes or [],
             facts=facts or [],
             url=url,

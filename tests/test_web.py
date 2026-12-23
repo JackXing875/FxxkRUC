@@ -229,9 +229,55 @@ def test_new_grade_stays_unseen_until_acknowledged(
     assert (entry["changes"][0]["kind"], entry["changes"][0]["course"]["score"]) == ("new", "87")
     assert inbox.titles[-1] == "出分了：微观经济学 87"
 
+    def seen(**until: float) -> bool:
+        client.post("/api/seen", headers=HEADERS, json=until)
+        return not client.get("/api/state").json["history"][0]["unseen"]
+
     clock.forward(5)
-    assert client.post("/api/seen", headers=HEADERS).status_code == 200
-    assert not client.get("/api/state").json["history"][0]["unseen"]
+    assert not seen(until=entry["at"] - 1)  # 页面上还没有这一条，不能算看过
+    assert seen(until=entry["at"])
+    assert seen(until=entry["at"] + 9000)  # 钟快的时候记下的，会比现在还晚
+    assert seen(until=entry["at"] - 1)  # 另一个窗口还没刷新，也不会退回去
+
+    ruc.rows[1] = course("微观经济学", "89", jd=3.7, cjxm3="85")
+    clock.forward(600)
+    panel.monitor.check()
+    assert not seen(until=entry["at"])
+    assert seen()  # 没写到哪一条，就是全都看过了
+
+
+def test_history_follows_a_course_whose_record_was_reentered(
+    client: FlaskClient, ruc: FakeRuc, panel: Panel, clock: Clock
+) -> None:
+    """页面靠编号认课。重新录入换了编号以后，动态里的旧编号也要跟着换。"""
+    scan(client, ruc)
+    panel.monitor.check()
+    for number, score in (("91", "87"), ("92", "89")):
+        ruc.rows[1] = {**course("微观经济学", score, jd=3.7), "cjgl016id": number}
+        clock.forward(600)
+        panel.monitor.check()
+    state = client.get("/api/state").json
+    ids = [change["course"]["id"] for entry in state["history"] for change in entry["changes"]]
+    assert ids == ["92", "92"]
+    assert "92" in [one["id"] for one in state["grades"]["courses"]]
+
+
+def test_two_records_of_one_course_are_kept_apart(
+    client: FlaskClient, ruc: FakeRuc, panel: Panel
+) -> None:
+    """同一门课先多录了一条，再删掉原来那条。两条各是各的，编号不能混。"""
+    scan(client, ruc)
+    panel.monitor.check()
+    ruc.rows[1] = course("微观经济学", "87", jd=3.7)
+    panel.monitor.check()
+    ruc.rows.append({**course("微观经济学", "91", jd=4.0), "cjgl016id": "91"})
+    panel.monitor.check()
+    del ruc.rows[1]
+    for _ in range(3):
+        panel.monitor.check()
+    history = client.get("/api/state").json["history"]
+    changes = [(one["kind"], one["course"]["id"]) for entry in history for one in entry["changes"]]
+    assert changes == [("removed", "id-微观经济学"), ("new", "91"), ("new", "id-微观经济学")]
 
 
 def test_export(client: FlaskClient, ruc: FakeRuc, panel: Panel) -> None:
@@ -450,19 +496,6 @@ def test_restore_refuses_to_mix_up_secrets() -> None:
 # ---- 数据整理 ----
 
 
-@pytest.mark.parametrize(
-    ("name", "short"),
-    [
-        ("2025-2026学年秋季学期", "25 秋"),
-        ("2025-2026学年春季学期", "26 春"),
-        ("2025-2026学年夏季学期", "26 夏"),
-        ("国际小学期", "国际小学期"),
-    ],
-)
-def test_short_name(name: str, short: str) -> None:
-    assert view.short_name(name) == short
-
-
 def test_semesters_prefer_official_totals_and_accumulate() -> None:
     snapshot = Snapshot(
         fetched_at=0,
@@ -479,7 +512,27 @@ def test_semesters_prefer_official_totals_and_accumulate() -> None:
     assert (first["gpa"], first["cumulative"]) == (3.5, 3.5)
     assert second["gpa"] == pytest.approx(3.3)
     assert second["cumulative"] == pytest.approx((14 + 6.6) / 6)
-    assert (second["courses"], second["released"]) == (2, 1)
+    assert second["credits"] == 2
+    assert (second["courses"], second["released"]) == (3, 2)
+    grades = view._grades(snapshot)  # 均分、学分和总绩点算的是同一批课，不含辅修
+    assert (grades["average"], grades["credits"]) == (90, 4)
+
+
+def test_every_program_counts_towards_the_latest_semester() -> None:
+    """读研以后主修不再有新课，最近的学期得从研究生课程里看出来。"""
+    autumn, spring = "2026-2027学年秋季学期", "2025-2026学年春季学期"
+    snapshot = Snapshot(
+        fetched_at=0,
+        courses=(
+            Course("1", "专业英语", autumn, credit=2, program="研究生课程"),
+            Course("2", "论文写作", spring, credit=2, score="90", point=4.0),
+        ),
+    )
+    first, last = view.semesters(snapshot)
+    assert (first["name"], first["gpa"], first["courses"]) == (spring, 4.0, 1)
+    assert (last["name"], last["gpa"], last["cumulative"]) == (autumn, None, 4.0)
+    assert (last["courses"], last["released"]) == (1, 0)
+    assert [one["id"] for one in view._grades(snapshot)["courses"]] == ["2", "1"]
 
 
 # ---- 演示与启动 ----
@@ -495,7 +548,7 @@ def test_demo_releases_one_grade_per_check(monkeypatch: pytest.MonkeyPatch) -> N
             assert [c.course.name for c in monitor.check().changes] == [name]
         assert monitor.check().status is Status.UNCHANGED
         login = client.post("/api/login/wechat", headers=HEADERS, json={})
-        assert login.json["error"] == "演示模式不需要登录"
+        assert "ruc-score web --demo" in login.json["error"]
 
 
 @contextlib.contextmanager

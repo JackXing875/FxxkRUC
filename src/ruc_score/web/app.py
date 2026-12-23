@@ -113,7 +113,7 @@ def create_app(panel: Panel) -> Flask:
 
     @app.post("/api/seen")
     def seen() -> Response:
-        panel.mark_seen()
+        panel.mark_seen(_body().get("until"))
         return jsonify(ok=True)
 
     @app.get("/api/export.<kind>")

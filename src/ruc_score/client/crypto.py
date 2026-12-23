@@ -21,7 +21,7 @@ RSA_MODULUS = (
 def rsa_encrypt(password: str, modulus: str = RSA_MODULUS) -> str:
     """等价于登录页的 ``RSAUtils.encryptedString``：小端序、零填充、无随机盐。"""
     if not password.isascii():
-        raise LoginFailed("密码里有非 ASCII 字符，登录页的加密方式不支持，请改用微信登录")
+        raise LoginFailed("密码里有中文或全角符号，这里提交不了，请改用微信登录")
     n = int(modulus, 16)
     digits = (n.bit_length() + 15) // 16
     chunk = 2 * (digits - 1)

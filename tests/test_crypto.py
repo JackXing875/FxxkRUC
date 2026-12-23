@@ -15,7 +15,7 @@ def test_rsa_matches_the_script_on_the_login_page(password: str) -> None:
 
 
 def test_rsa_refuses_what_the_page_cannot_encrypt() -> None:
-    with pytest.raises(LoginFailed, match="ASCII"):
+    with pytest.raises(LoginFailed, match="请改用微信登录"):
         rsa_encrypt("密码")
 
 

@@ -74,7 +74,7 @@ class Email(Channel):
         host, port = SERVERS.get(domain, ("", 465))
         host, port = self.values["host"] or host, self.values["port"] or port
         if not host:
-            raise ConfigError(f"不认识邮箱 {domain} 的 SMTP 服务器，请填写 host 和 port")
+            raise ConfigError(f"不认识 {domain} 的邮箱，请填写 SMTP 服务器（host）和端口（port）")
         return host, port
 
     def _compose(self, message: Message, user: str) -> EmailMessage:

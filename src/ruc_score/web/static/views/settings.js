@@ -1,117 +1,151 @@
-import { api, busy, h, toast, when } from '../dom.js';
+import { api, busy, choice, clauses, h, since, slot, tell, toast, when } from '../dom.js';
 
 const DETAILS = {
   full: ['完整', '出分了：古代汉语 88'],
   course: ['只有课程名', '出分了：古代汉语'],
   minimal: ['只提示有更新', '有新的成绩动态'],
 };
-const METHODS = { wechat: '微信', password: '密码', token: '粘贴 token' };
+const METHODS = { wechat: '微信', password: '密码', token: ' token ' };
+// 按在哪里收到来分组；没列出来的（包括以后新增的）归到「其他」
+const PLACES = [
+  ['微信里收', ['pushplus', 'serverchan']],
+  ['群里收', ['wecom', 'feishu', 'dingtalk']],
+  ['手机、电脑弹出', ['bark', 'ntfy', 'telegram', 'desktop']],
+];
+
+let draft; // 正在改的设置。切换页面后还在，回来接着改
+let saved; // 上次保存时的样子
+function keep(data) {
+  draft = data;
+  saved = JSON.stringify(data);
+}
+const dirty = () => JSON.stringify(draft) !== saved;
+window.addEventListener('beforeunload', (event) => dirty() && event.preventDefault());
 
 export default function settings(root, actions) {
-  let draft;
-  let account;
-  root.append(h('h1', null, '设置'));
-  const accountBox = h('section', { class: 'panel' });
+  root.append(h('header', { class: 'page' }, h('h1', null, '设置')));
+  const account = slot(root);
   const form = h('form', null, h('p', { class: 'loading' }, '正在读取'));
-  root.append(accountBox, form, appearance());
+  root.append(group('外观', appearance()), form); // 上面两组改了马上生效，下面的要保存
   form.addEventListener('submit', (event) => event.preventDefault());
-  load();
+  let failed = false;
+  if (dirty()) show();
+  else load();
 
   async function load() {
     try {
-      show(await api('settings'));
+      keep(await api('settings'));
+      show();
     } catch (error) {
+      failed = true;
       form.replaceChildren(h('p', { class: 'problem' }, error.message));
     }
   }
 
-  function show(data) {
-    draft = data;
-    const catalog = Object.fromEntries(data.catalog.map((kind) => [kind.type, kind]));
+  function show() {
+    const unsaved = h('p', { role: 'status' });
+    const mark = () => {
+      form.classList.toggle('dirty', dirty());
+      tell(unsaved, dirty() ? '有改动没保存' : '');
+    };
+    const catalog = Object.fromEntries(draft.catalog.map((kind) => [kind.type, kind]));
     const channels = h('div', { class: 'channels' });
-    const addChannel = (channel) => channels.append(channelForm(channel, catalog[channel.type], draft));
+    const addChannel = (channel) => {
+      const box = channelForm(channel, catalog[channel.type], () => {
+        draft.channels.splice(draft.channels.indexOf(channel), 1);
+        const next = box.nextElementSibling?.querySelector('summary') ?? form.querySelector('.directory button');
+        box.remove();
+        next.focus();
+        mark();
+      });
+      channels.append(box);
+      return box;
+    };
     draft.channels.forEach(addChannel);
     const add = (type) => {
       const channel = { id: null, type, detail: '', values: {} };
       draft.channels.push(channel);
-      addChannel(channel);
-      channels.lastElementChild.querySelector('input')?.focus();
+      const box = addChannel(channel);
+      box.scrollIntoView({ block: 'center' });
+      box.querySelector('input, select').focus({ preventScroll: true });
+      mark();
     };
     const save = async () => {
+      // 折叠起来的地方，浏览器没法提示哪里没填对
+      for (const field of form.querySelectorAll('details :invalid')) field.closest('details').open = true;
       if (!form.reportValidity()) return;
-      show(await api('settings', { method: 'PUT', body: draft }));
+      const opened = [...channels.children].map((box) => box.open);
+      keep(await api('settings', { method: 'PUT', body: draft }));
+      show();
+      form.querySelectorAll('details').forEach((box, i) => (box.open = opened[i]));
       toast('设置已保存');
       actions.refresh();
     };
+    const working = form.contains(document.activeElement);
+    form.oninput = form.onchange = mark;
     form.replaceChildren(
       h(
         'fieldset',
-        { disabled: data.read_only },
-        data.read_only &&
-          h('p', { class: 'notice' }, '配置来自环境变量 RUC_SCORE_CONFIG，这里只能查看。'),
-        h(
-          'section',
-          { class: 'panel' },
-          h('h2', null, '通知渠道'),
-          h('p', { class: 'hint' }, '出分时会同时发到下面所有渠道。登录过期时，登录链接也发到这里。'),
-          data.env_channels.length > 0 &&
-            h('p', { class: 'hint' }, `环境变量里还配置了：${data.env_channels.join('、')}`),
+        { disabled: draft.read_only },
+        draft.read_only && h('p', { class: 'locked' }, '配置来自环境变量 RUC_SCORE_CONFIG，这里只能查看。'),
+        group(
+          '通知',
+          h('p', null, clauses('出分时会同时发到你添加的每个渠道。登录过期时，登录链接也发到那里。')),
+          draft.env_channels.length > 0 && h('p', null, `环境变量里还配置了：${draft.env_channels.join('、')}。`),
           channels,
+          !draft.read_only && [h('h3', null, '添加渠道'), directory(draft.catalog, add)],
+          h('h3', null, '通知里写多少'),
+          h('p', null, clauses('通知会经过第三方服务器，不想让分数出现在上面就选后两种。')),
+          h('div', { class: 'samples', role: 'radiogroup', 'aria-label': '通知里写多少' }, Object.entries(DETAILS).map(detailChoice)),
+        ),
+        group(
+          '查分',
+          h('p', { class: 'fill' }, '每隔 ', numberInput(draft.monitor, 'interval_minutes', '分钟数', 3, 720), ' 分钟查一次。'),
+          h('p', { class: 'fill' }, '只在北京时间 ', hours(0), ' 到 ', hours(1), ' 之间查分，其余时间只维持登录。'),
+          h(
+            'p',
+            { class: 'fill' },
+            '登录过期时推送链接，等你 ',
+            numberInput(draft.login, 'wait_minutes', '等待分钟数', 1, 60),
+            ' 分钟；',
+            numberInput(draft.login, 'cooldown_hours', '间隔小时数', 1, 72),
+            ' 小时内不重复推送。',
+          ),
           h(
             'div',
-            { class: 'add' },
-            h('span', null, '添加'),
-            data.catalog.map((kind) => h('button', { type: 'button', onclick: () => add(kind.type) }, kind.label)),
+            { class: 'checks' },
+            toggle('ranking', '同时查专业排名'),
+            toggle('include_minor', '包括辅修、双学位课程'),
+            toggle('include_graduate', '包括研究生课程'),
           ),
         ),
-        h(
-          'section',
-          { class: 'panel' },
-          h('h2', null, '通知里写多少'),
-          h('p', { class: 'hint' }, '通知会经过第三方服务器，不想让分数出现在上面就选后两种。'),
-          h('div', { class: 'choices' }, Object.entries(DETAILS).map(([value, text]) => detailChoice(value, text))),
-        ),
-        h(
-          'section',
-          { class: 'panel' },
-          h('h2', null, '监控'),
-          h('label', { class: 'inline' }, '每隔', numberInput(draft.monitor, 'interval_minutes', 3, 720), '分钟查一次'),
-          h('label', { class: 'inline' }, '只在', hours(0), '到', hours(1), '之间查分，其余时间只维持登录'),
-          toggle('ranking', '同时查专业排名'),
-          toggle('include_minor', '包括辅修、双学位课程'),
-          toggle('include_graduate', '包括研究生课程'),
+        !draft.read_only &&
           h(
-            'label',
-            { class: 'inline' },
-            '登录过期时，推送链接后等我',
-            numberInput(draft.login, 'wait_minutes', 1, 60),
-            '分钟；',
-            numberInput(draft.login, 'cooldown_hours', 1, 72),
-            '小时内不重复推送',
+            'div',
+            { class: 'save' },
+            h('button', { class: 'primary', type: 'button', onclick: busy(save) }, '保存'),
+            h('button', { type: 'button', class: 'discard', onclick: load }, '放弃修改'),
+            unsaved,
+            h('p', { class: 'path' }, `保存在 ${draft.path}`),
           ),
-        ),
-        h(
-          'div',
-          { class: 'save' },
-          h('button', { class: 'primary', type: 'button', onclick: busy(save) }, '保存设置'),
-          h('span', { class: 'hint' }, `保存在 ${data.path}`),
-        ),
       ),
     );
+    mark();
+    if (working) form.querySelector('.save button').focus({ preventScroll: true });
   }
 
   // ---- 控件 ----
 
-  function detailChoice(value, [name, sample]) {
+  function detailChoice([value, [name, sample]]) {
     const input = h('input', { type: 'radio', name: 'detail', value, checked: draft.privacy.detail === value });
     input.addEventListener('change', () => (draft.privacy.detail = value));
-    return h('label', null, input, h('span', null, name, h('small', null, `「${sample}」`)));
+    return h('label', null, input, h('span', null, name), h('q', null, sample));
   }
 
   function toggle(key, text) {
     const input = h('input', { type: 'checkbox', checked: draft.monitor[key] });
     input.addEventListener('change', () => (draft.monitor[key] = input.checked));
-    return h('label', { class: 'check' }, input, text);
+    return h('label', null, input, text);
   }
 
   function hours(index) {
@@ -134,39 +168,63 @@ export default function settings(root, actions) {
 
   // ---- 登录 ----
 
-  function showAccount() {
-    const note = account
-      ? `${account.name}（${account.id}），${when(account.login_at)} 用${METHODS[account.method] ?? account.method}登录`
-      : '还没有登录';
-    const expires = account?.expires_at && `，自动登录到 ${when(account.expires_at)} 为止`;
-    accountBox.replaceChildren(
-      h('h2', null, '教务系统账号'),
-      h('p', null, note, expires),
-      h(
-        'p',
-        { class: 'row' },
-        h('button', { onclick: actions.login }, account ? '重新登录' : '登录'),
-        account && h('button', { onclick: busy(actions.logout) }, '退出登录'),
-      ),
-      h('p', { class: 'hint' }, '退出只会清除本机保存的登录态，成绩记录还在。'),
+  function showAccount(current) {
+    const button = (text, action) => h('button', { onclick: action }, text);
+    if (!current) {
+      return group('账号', h('h3', null, '还没有登录'), h('p', null, '登录教务系统之后才能查分。'), button('登录', actions.login));
+    }
+    const { expires_at: expires, id, login_at: at, major, method, name } = current;
+    return group(
+      '账号',
+      h('h3', null, name),
+      h('p', null, [id, major].filter(Boolean).join('，')),
+      h('p', null, `${when(at)} 用${METHODS[method] ?? method}登录`, expires && `${since('，自动登录到', expires)} 为止`),
+      h('div', { class: 'row' }, button('重新登录', actions.login), button('退出登录', busy(actions.logout))),
+      h('p', null, clauses('退出只会清除本机保存的登录信息，成绩记录还在。')),
     );
   }
 
   return (state) => {
-    account = state.account;
-    showAccount();
+    account(state.account, () => showAccount(state.account));
+    if (failed) { // 面板恢复了，重新读一次
+      failed = false;
+      load();
+    }
   };
 }
 
-function numberInput(target, key, min, max) {
-  const input = h('input', { type: 'number', min, max, step: 1, required: true, value: target[key] });
+const group = (title, ...content) =>
+  h('section', { class: 'group' }, h('h2', { class: 'upright' }, title), h('div', null, content));
+
+function numberInput(target, key, label, min, max) {
+  const input = h('input', { type: 'number', class: 'blank', min, max, step: 1, required: true, value: target[key], 'aria-label': label });
   input.addEventListener('input', () => (target[key] = input.valueAsNumber));
   return input;
 }
 
-function channelForm(channel, kind, draft) {
-  const box = h('details', { open: channel.id === null });
-  const headline = h('summary', null, kind.label, h('small', null, identity(channel, kind)));
+function directory(catalog, add) {
+  const rest = catalog.filter((kind) => !PLACES.some(([, types]) => types.includes(kind.type)));
+  const groups = [
+    ...PLACES.map(([place, types]) => [place, types.map((type) => catalog.find((kind) => kind.type === type)).filter(Boolean)]),
+    ['其他', rest],
+  ];
+  return h(
+    'dl',
+    { class: 'directory' },
+    groups.map(
+      ([place, kinds]) =>
+        kinds.length > 0 &&
+        h(
+          'div',
+          null,
+          h('dt', null, place),
+          kinds.map((kind) => h('dd', null, h('button', { type: 'button', onclick: () => add(kind.type) }, kind.label))),
+        ),
+    ),
+  );
+}
+
+function channelForm(channel, kind, onRemove) {
   const fields = kind.options.map((option) => {
     const input = h('input', {
       type: option.secret ? 'password' : 'text',
@@ -175,38 +233,38 @@ function channelForm(channel, kind, draft) {
       placeholder: option.placeholder,
       required: option.required,
     });
-    input.addEventListener('input', () => (channel.values[option.name] = input.value.trim()));
-    if (option.secret) input.addEventListener('focus', () => input.select());
-    return h('label', null, option.label, !option.required && h('i', null, '选填'), input, option.help && h('small', null, option.help));
+    input.addEventListener('input', () => {
+      if (option.secret && input.value.includes('•')) input.value = input.value.replaceAll('•', ''); // 圆点只表示「填过」，一改就清掉
+      channel.values[option.name] = input.value.trim();
+    });
+    return h('label', null, h('span', null, option.label, !option.required && '（选填）'), input, option.help && h('small', null, option.help));
   });
   const detail = h(
     'select',
     null,
-    h('option', { value: '' }, '跟随下面的设置'),
+    h('option', { value: '' }, '和其他渠道一样'),
     Object.entries(DETAILS).map(([value, [name]]) => h('option', { value }, name)),
   );
   detail.value = channel.detail;
   detail.addEventListener('change', () => (channel.detail = detail.value));
   const test = async () => {
+    if (!fields.every((field) => field.querySelector('input').reportValidity())) return;
     await api('notify/test', { method: 'POST', body: channel });
-    toast('已发送，去看看收到没有');
+    toast(dirty() ? '已发送，收到了就点「保存」' : '已发送，去看看收到没有');
   };
-  const remove = () => {
-    draft.channels.splice(draft.channels.indexOf(channel), 1);
-    box.remove();
-  };
-  box.append(
-    headline,
-    h('p', { class: 'hint' }, kind.guide),
-    h('div', { class: 'fields' }, fields, h('label', null, '通知里写多少', detail)),
+  return h(
+    'details',
+    { open: channel.id === null },
+    h('summary', null, h('b', null, kind.label), h('span', null, identity(channel, kind))),
+    h('p', null, `${kind.guide}。`),
+    h('div', { class: 'fields' }, fields, h('label', null, h('span', null, '通知里写多少'), detail)),
     h(
-      'p',
+      'div',
       { class: 'row' },
       h('button', { type: 'button', onclick: busy(test) }, '发送测试'),
-      h('button', { type: 'button', class: 'quiet', onclick: remove }, '删除'),
+      h('button', { type: 'button', onclick: onRemove }, '删除'),
     ),
   );
-  return box;
 }
 
 /** 折叠时显示在渠道名后面、用来区分多个同类渠道的信息。 */
@@ -216,17 +274,13 @@ function identity(channel, kind) {
 }
 
 function appearance() {
-  const names = { '': '跟随系统', light: '浅色', dark: '深色' };
-  const select = h('select', { 'aria-label': '外观' }, Object.entries(names).map(([v, n]) => h('option', { value: v }, n)));
-  select.value = localStorage.getItem('theme') ?? '';
-  select.addEventListener('change', () => {
-    if (select.value) {
-      localStorage.setItem('theme', select.value);
-      document.documentElement.dataset.theme = select.value;
-    } else {
-      localStorage.removeItem('theme');
-      delete document.documentElement.dataset.theme;
-    }
+  const names = [['', '跟随系统'], ['light', '浅色'], ['dark', '深色']];
+  return choice('外观', names, document.documentElement.dataset.theme ?? '', (theme) => {
+    if (theme) document.documentElement.dataset.theme = theme;
+    else delete document.documentElement.dataset.theme;
+    try {
+      if (theme) localStorage.setItem('theme', theme);
+      else localStorage.removeItem('theme');
+    } catch {} // 浏览器不让网站存数据时，只在这次打开期间有效
   });
-  return h('section', { class: 'panel' }, h('h2', null, '外观'), h('p', null, select));
 }

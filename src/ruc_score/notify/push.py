@@ -209,7 +209,7 @@ class Ntfy(Channel):
 class Webhook(Channel):
     type = "webhook"
     label = "自定义 Webhook"
-    guide = "任何能接收 JSON 的地址，用来接入上面没有的服务"
+    guide = "任何能接收 JSON 的地址，用来接入列表里没有的服务"
     options = (
         Option("url", "地址", secret=True),
         Option("token", "Bearer 令牌", required=False, secret=True),

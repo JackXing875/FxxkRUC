@@ -55,7 +55,7 @@ def compare(
     leftovers = [course for cid, course in before.items() if cid not in after]
     for cid, course in after.items():
         if cid not in pairs:
-            twin = next((c for c in leftovers if _identity(c) == _identity(course)), None)
+            twin = next((c for c in leftovers if c.identity == course.identity), None)
             if twin:
                 leftovers.remove(twin)
                 pairs[cid] = twin
@@ -84,10 +84,6 @@ def compare(
             changes.append(Change("removed", course))
     merged = replace(new, courses=new.courses + tuple(kept)) if kept else new
     return merged, changes, counts
-
-
-def _identity(course: Course) -> tuple[str, str, str, str]:
-    return course.program, course.semester, course.name, course.teacher
 
 
 def _changed_fields(old: Course, new: Course) -> tuple[FieldChange, ...]:

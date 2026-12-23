@@ -2,14 +2,13 @@
 
 from __future__ import annotations
 
-import re
-from dataclasses import asdict
+from dataclasses import asdict, replace
 from typing import Any
 
 from ruc_score import __version__
 from ruc_score.diff import Change
 from ruc_score.grading import SCALE, letter, summarize
-from ruc_score.models import Course, Snapshot
+from ruc_score.models import Course, Snapshot, Term, in_order, short_name
 from ruc_score.monitor import Monitor, Status
 from ruc_score.storage import HistoryEntry, State
 
@@ -25,7 +24,7 @@ def build(monitor: Monitor, *, demo: bool) -> dict[str, Any]:
         "account": _account(state),
         "monitor": _monitor(monitor, state),
         "grades": _grades(state.snapshot) if state.snapshot else None,
-        "history": [_entry(e, state.seen_at) for e in reversed(state.history[-HISTORY_SHOWN:])],
+        "history": [_entry(entry, state) for entry in reversed(state.history[-HISTORY_SHOWN:])],
     }
 
 
@@ -64,9 +63,10 @@ def _monitor(monitor: Monitor, state: State) -> dict[str, Any]:
 
 
 def _grades(snapshot: Snapshot) -> dict[str, Any]:
-    totals, terms = summarize(snapshot.courses), snapshot.terms()
+    totals, terms, rows = summarize(snapshot.counted), snapshot.terms(), semesters(snapshot)
+    order = [row["name"] for row in rows]
+    courses = sorted(snapshot.courses, key=lambda course: order.index(course.semester))
     return {
-        "fetched_at": snapshot.fetched_at,
         "student": snapshot.student.id,
         "gpa": snapshot.gpa,
         "gpa_credits": sum(term.gpa_credits for term in terms),
@@ -75,59 +75,73 @@ def _grades(snapshot: Snapshot) -> dict[str, Any]:
         "credits": totals.credits,
         "rank": asdict(snapshot.rank) if snapshot.rank else None,
         "evaluation_pending": snapshot.evaluation_pending,
-        "semesters": semesters(snapshot),
-        "courses": [_course(course) for course in snapshot.courses],
+        "semesters": rows,
+        "courses": [_course(course) for course in courses],
     }
 
 
 def _course(course: Course) -> dict[str, Any]:
-    return {**asdict(course), "letter": letter(course.score), "term": short_name(course.semester)}
-
-
-def _entry(entry: HistoryEntry, seen_at: float) -> dict[str, Any]:
     return {
-        "at": entry.at,
-        "unseen": entry.at > seen_at,
-        "gpa_before": entry.gpa_before,
-        "gpa_after": entry.gpa_after,
-        "changes": [_change(change) for change in entry.changes],
+        **asdict(course),
+        "failed": course.failed,
+        "letter": letter(course.score),
+        "term": short_name(course.semester),
     }
 
 
-def _change(change: Change) -> dict[str, Any]:
+def _entry(entry: HistoryEntry, state: State) -> dict[str, Any]:
+    courses = state.snapshot.courses if state.snapshot else ()
+    # 撤回过的记录不换编号：同一门课可能还有别的记录，不能算到它头上
+    courses += tuple(c.course for e in state.history for c in e.changes if c.kind == "removed")
+    return {
+        "at": entry.at,
+        "unseen": entry.at > state.seen_at,
+        "gpa_before": entry.gpa_before,
+        "gpa_after": entry.gpa_after,
+        "changes": [_change(change, courses) for change in entry.changes],
+    }
+
+
+def _change(change: Change, courses: tuple[Course, ...]) -> dict[str, Any]:
+    course = _renumbered(change.course, courses)
     fields = [asdict(field) for field in change.fields]
-    return {"kind": change.kind, "course": _course(change.course), "fields": fields}
+    return {"kind": change.kind, "course": _course(course), "fields": fields}
+
+
+def _renumbered(course: Course, courses: tuple[Course, ...]) -> Course:
+    """动态里记的是当时的编号。重新录入后编号会变，换成现在的，页面才认得出是同一门课。"""
+    if any(one.id == course.id for one in courses):
+        return course
+    now = next((one for one in courses if one.identity == course.identity), course)
+    return replace(course, id=now.id)
 
 
 def semesters(snapshot: Snapshot) -> list[dict[str, Any]]:
-    """每学期一行，按时间先后；``cumulative`` 是到该学期为止的总绩点。"""
+    """每学期一行，按时间先后；``cumulative`` 是到该学期为止的总绩点。
+
+    绩点、均分和学分只包括算进总绩点的课，门数把别的课也算上：等成绩的人想知道一共还差几门。
+    """
+    terms = {term.name: term for term in snapshot.terms()}
     rows = []
     credits = points = 0.0
-    for term in snapshot.terms():
+    for name in in_order([*terms, *(course.semester for course in snapshot.courses)]):
+        term = terms.get(name, Term(name, (), 0, 0))
+        courses = [course for course in snapshot.courses if course.semester == name]
         totals = summarize(term.courses)
         credits += term.gpa_credits
         points += term.points
-        if not term.courses:
+        if not courses:
             continue
         rows.append(
             {
-                "name": term.name,
-                "short": short_name(term.name),
+                "name": name,
+                "short": short_name(name),
                 "gpa": term.points / term.gpa_credits if term.gpa_credits else None,
                 "cumulative": points / credits if credits else None,
                 "average": totals.average,
                 "credits": totals.credits,
-                "courses": len(term.courses),
-                "released": sum(course.released for course in term.courses),
+                "courses": len(courses),
+                "released": sum(course.released for course in courses),
             }
         )
     return rows
-
-
-def short_name(semester: str) -> str:
-    """``2025-2026学年秋季学期`` → ``25 秋``；春季和夏季学期属于后一个年份。"""
-    match = re.match(r"\d\d(\d\d)-\d\d(\d\d)学年(.)", semester)
-    if not match:
-        return semester
-    first, second, season = match.groups()
-    return f"{first if season == '秋' else second} {season}"

@@ -5,6 +5,7 @@ import hashlib
 import hmac
 import json
 import smtplib
+from dataclasses import replace
 from email.message import EmailMessage
 from typing import Any
 from urllib.parse import parse_qs, urlsplit
@@ -24,6 +25,9 @@ MATH = Course(
     "1", "数学 <1>", "秋", "张老师", credit=4, score="92", point=4.0, items={"平时": "95"}
 )
 CHANGE = Change("new", MATH)
+CLEARED = Change(
+    "changed", replace(MATH, score="", point=None), (FieldChange("最终成绩", "92", ""),)
+)
 BEFORE = Snapshot(0, courses=(Course("0", "语文", credit=4, score="80", point=3.0),))
 AFTER = Snapshot(0, courses=(*BEFORE.courses, MATH), rank=Rank("12"))
 
@@ -86,13 +90,75 @@ def test_titles() -> None:
     assert title(partial) == "分项成绩已公布：体育"
     assert title(partial, partial) == "分项成绩已公布：体育 等 2 门"
     assert title(regrade) == "成绩有变动：数学 <1>"
-    assert title(Change("removed", MATH)) == "成绩被撤回：数学 <1>"
     assert title(regrade, CHANGE) == "成绩更新：数学 <1> 等 2 门"
+    assert title(Change("removed", MATH)) == title(CLEARED) == "成绩被撤回：数学 <1>"
+    assert title(CLEARED, Change("removed", MATH)) == "成绩被撤回：数学 <1> 等 2 门"
+    assert title(CLEARED, CHANGE) == "成绩更新：数学 <1> 等 2 门"
+
+    # 早就在列表里的课，只出了分项
+    listed = replace(MATH, score="", point=None)
+    midterm = Change("changed", listed, (FieldChange("平时", "", "95"),))
+    assert title(midterm) == "分项成绩已公布：数学 <1>"
+    assert title(midterm, CHANGE) == "出分了：数学 <1> 等 2 门"
+    assert title(Change("removed", listed), CHANGE) == "成绩更新：数学 <1> 等 2 门"
+    corrected = Change("changed", listed, (FieldChange("平时", "91", "95"),))
+    assert title(corrected) == "成绩有变动：数学 <1>"
+    deferred = replace(listed, flag="缓考")
+    assert title(Change("changed", deferred, (FieldChange("成绩标志", "", "缓考"),))) == (
+        "成绩有变动：数学 <1>"
+    )
+
+
+def test_edits_show_the_old_value_only_when_there_was_one() -> None:
+    fields = (FieldChange("最终成绩", "90", "92"), FieldChange("平时", "", "95"))
+    change = Change("changed", MATH, fields)
+    assert messages.describe_change(change) == ["· 数学 <1>：最终成绩 90 → 92，平时 95"]
+    assert messages.grades_changed([change], BEFORE, AFTER)("full").html.count("<s>") == 1
+    assert messages.describe_change(CLEARED) == ["· 数学 <1>：最终成绩 92 → 无"]
+
+
+@pytest.mark.parametrize(
+    ("snapshot", "words"),
+    [(AFTER, ("现有的 2 门", "总绩点", "3.50")), (Snapshot(0), ("还没有出分的课",))],
+)
+def test_first_message_says_what_is_known(snapshot: Snapshot, words: tuple[str, ...]) -> None:
+    message = messages.monitoring_started(snapshot)("full")
+    assert all(word in message.html for word in words)
+
+
+def test_mail_turns_red_only_for_good_news() -> None:
+    def red(change: Change, detail: str = "full") -> bool:
+        return "#b8201a" in messages.grades_changed([change], BEFORE, AFTER)(detail).html
+
+    failed = Change("new", replace(MATH, score="50", point=0.0))
+    assert red(CHANGE)
+    assert not red(failed)
+    assert not red(Change("new", replace(MATH, score="不合格", point=None)))
+    assert not red(Change("removed", MATH))
+    assert not red(CLEARED)
+    # 不写分数的通知，不能从颜色看出没及格
+    assert red(failed, "course")
+    assert red(failed, "minimal")
 
 
 def test_html_is_escaped() -> None:
-    assert "数学 &lt;1&gt;" in grade().html
+    html = grade().html
+    assert "数学 &lt;1&gt;" in html
+    assert "<1>" not in html
     assert "a=1&amp;b=2" in login().html
+
+
+def test_backticks_around_commands_are_only_for_markdown() -> None:
+    message = messages.monitoring_broken("KeyError")("full")
+    assert "`ruc-score doctor`" in message.markdown
+    assert "ruc-score doctor" in message.text and "`" not in message.text
+    assert "ruc-score doctor" in message.html and "`" not in message.html
+
+
+def test_login_link_can_be_copied_from_the_mail() -> None:
+    """信里说「把链接发给文件传输助手」，所以链接本身要看得见，不能只藏在按钮后面。"""
+    assert ">https://cas.test/x?a=1&amp;b=2</p>" in login().html
+    assert f">{messages.SCORE_PAGE}<" not in grade().html
 
 
 # ---- 各渠道的报文 ----

@@ -60,6 +60,8 @@ host = "0.0.0.0"
 
 启动时会显示访问口令，它也保存在 `~/.ruc-score/web-token` 里。在手机上打开 `http://电脑的局域网地址:8765`，输入口令即可。
 
+用 Docker 的不用写这个文件：把 `docker-compose.yml` 里的 `127.0.0.1:8765:8765` 改成 `8765:8765`，再运行 `docker compose up -d`，访问口令在 `docker compose logs` 里。
+
 > [!WARNING]
 > 这样传输的内容没有加密，同一个网络里的人有可能看到。只在自己家里这样用，不要在校园网或公共 Wi-Fi 里用。
 

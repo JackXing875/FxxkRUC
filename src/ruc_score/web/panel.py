@@ -43,9 +43,12 @@ class Panel:
     def view(self) -> dict[str, Any]:
         return view.build(self.monitor, demo=self.demo)
 
-    def mark_seen(self) -> None:
+    def mark_seen(self, until: float | None = None) -> None:
+        """``until`` 是页面上最晚一条的时间，在它之后的还没显示出来，不算看过。"""
+        now = self.monitor.now()
         with self.monitor.store.update() as state:
-            state.seen_at = self.monitor.now()
+            # 钟快的时候记下的，会比现在还晚；照着它记，接下来几小时新出的就都算看过了
+            state.seen_at = max(state.seen_at, min(until or now, now))
 
     # ---- 登录 ----
 

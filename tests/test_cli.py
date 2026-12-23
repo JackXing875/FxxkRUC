@@ -135,7 +135,7 @@ def test_doctor_in_the_cloud(run, signed_in: LoginService, ruc: FakeRuc, monkeyp
     monkeypatch.setenv("RUC_SCORE_SESSION", run("export-session")[1])
     signed_in.store.save(State())
     output = run("doctor")[1]
-    assert "正常 登录态：有效" in output
+    assert "正常 登录状态：有效" in output
     assert ruc.username not in output
 
 

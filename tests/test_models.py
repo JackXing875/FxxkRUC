@@ -1,10 +1,12 @@
 from __future__ import annotations
 
+from dataclasses import replace
+
 import pytest
 
 from fake_ruc import course, summary
 from ruc_score.grading import letter, point
-from ruc_score.models import Course, Snapshot, parse_grades, parse_items
+from ruc_score.models import Course, Snapshot, in_order, parse_grades, parse_items, short_name
 
 
 @pytest.mark.parametrize(
@@ -133,9 +135,46 @@ def test_gpa_covers_the_main_program_only() -> None:
     main = Course("1", "甲", "秋", credit=3, score="92", point=4.0)
     minor = Course("2", "乙", "秋", credit=3, score="60", point=1.0, program="辅修")
     assert Snapshot(0, courses=(main, minor)).gpa == 4.0
+    assert Snapshot(0, courses=(replace(minor, program="研究生课程"),)).gpa == 1.0
 
 
 def test_snapshot_survives_serialisation() -> None:
     courses, semesters = parse_grades([course("甲", "92", cjxm1="95"), summary()])
     before = Snapshot(1.5, courses=tuple(courses), semesters=tuple(semesters))
     assert Snapshot.from_dict(before.to_dict()) == before
+
+
+@pytest.mark.parametrize(
+    ("name", "short"),
+    [
+        ("2025-2026学年秋季学期", "25 秋"),
+        ("2025-2026学年春季学期", "26 春"),
+        ("2025-2026学年夏季学期", "26 夏"),
+        ("2025-2026学年国际小学期", "2025-2026学年国际小学期"),
+        ("国际小学期", "国际小学期"),
+    ],
+)
+def test_short_name(name: str, short: str) -> None:
+    assert short_name(name) == short
+
+
+def test_semesters_are_put_in_order_of_time() -> None:
+    names = ["2025-2026学年秋季学期", "2024-2025学年夏季学期", "2024-2025学年春季学期"]
+    assert in_order([*names, names[0]]) == names[::-1]
+    unfamiliar = [*names, "国际小学期"]
+    assert in_order(unfamiliar) == unfamiliar
+
+
+@pytest.mark.parametrize(
+    ("score", "point", "failed"),
+    [
+        ("52", 0.0, True),
+        ("不合格", None, True),
+        ("60", 1.0, False),
+        ("P", None, False),
+        ("免修", None, False),
+        ("", None, False),
+    ],
+)
+def test_failed(score: str, point: float | None, failed: bool) -> None:
+    assert Course("1", "甲", score=score, point=point).failed is failed

@@ -38,7 +38,7 @@ def run(config: Config) -> Iterator[tuple[str, Outcome]]:
         ("统一身份认证登录页", _login_page),
         ("微信登录二维码", _wechat),
         ("教务系统接口地址", _api_paths),
-        ("登录态", _session),
+        ("登录状态", _session),
     ]
     with ThreadPoolExecutor(max_workers=len(checks)) as pool:
         pending = [(name, pool.submit(_attempt, check, config)) for name, check in checks]

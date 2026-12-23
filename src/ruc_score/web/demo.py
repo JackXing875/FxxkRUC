@@ -54,6 +54,8 @@ TRANSCRIPT = """
 学年论文 | 陆鸣 | 实践环节 | 2 | 93* | |
 """
 
+NO_LOGIN = "演示里不用登录。想接着看，重新运行 ruc-score web --demo"
+
 
 @contextlib.contextmanager
 def demo_monitor() -> Iterator[Monitor]:
@@ -79,10 +81,10 @@ class DemoLogin(LoginService):
         return False
 
     def start_wechat(self, *, switch: bool = False) -> PendingWeChat:
-        raise LoginFailed("演示模式不需要登录")
+        raise LoginFailed(NO_LOGIN)
 
     def start_password(self, *, switch: bool = False) -> PendingPassword:
-        raise LoginFailed("演示模式不需要登录")
+        raise LoginFailed(NO_LOGIN)
 
 
 class DemoClient(RucClient):
