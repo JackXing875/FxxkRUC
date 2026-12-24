@@ -246,7 +246,7 @@ const note = (title, detail, action) => h('p', null, h('b', null, title), h('spa
 
 const advice = (silent) => [
   silent && note('还没设置通知', '选上了只会显示在这里。', h('a', { href: '#/settings' }, '设置通知')),
-  note('电脑要开着', '合上盖子、关机、退出 RUC-Score，就没法看名额了。'),
+  note('电脑要开着', '睡眠、关机、退出 RUC-Score，就没法看名额了。笔记本请插着电源，合上盖子多半会睡眠。'),
   note('别同时用官网', '两边登录会互相挤掉。要用官网，先点暂停，用完再点开始。'),
   note('只选课，不退课', '时间冲突的、要先退掉别的班的，只提醒你，不替你选。'),
 ];

@@ -47,7 +47,15 @@ sudo loginctl enable-linger $USER
 journalctl --user -u ruc-score -f
 ```
 
-不需要面板的话，可以用 `ruc-score watch` 代替，它只监控，不开网页。通知渠道写在 `~/.ruc-score/config.toml` 里，格式见 [config.example.toml](../config.example.toml)，写好后用 `ruc-score test-notify` 测试。
+不需要面板的话，可以用 `ruc-score watch` 代替，它只查分，不开网页，也不能选课。通知渠道写在 `~/.ruc-score/config.toml` 里，格式见 [config.example.toml](../config.example.toml)，写好后用 `ruc-score test-notify` 测试。
+
+## 自动选课
+
+和在自己的电脑上一样：打开面板，在「选课」页面把想选的班加进清单，然后断开就行。用之前先看 [README 里的说明](../README.md#自动选课)，另外还要注意：
+
+- 登录以后，先在「设置」最下面点「诊断」，看看服务器连不连得上学校，「选课」那一行有没有报错。
+- 服务器上弹不出桌面通知，要在「设置」里加一个手机能收到的渠道。
+- 同一个账号不要在服务器和自己的电脑上同时运行，两边的登录会互相挤掉。
 
 ## 让手机也能打开面板
 
