@@ -221,12 +221,13 @@ def create_app(panel: Panel) -> Flask:
 
     @app.before_request
     def private() -> tuple[Response, int] | None:
-        """要填服务器的密码，所以只能在这台电脑上打开的面板里操作，不能经过局域网。"""
+        """服务器的密码只能在这台电脑上打开的面板里填，不能经过局域网。"""
         if not request.path.startswith("/api/server"):
             return None
         if panel.demo or panel.outbox:
             return _error("这里不能再放到服务器上", 400)
-        if panel.config.web.host not in LOCAL_HOSTS:
+        asks_password = request.path in {"/api/server", "/api/server/look"}
+        if asks_password and panel.config.web.host not in LOCAL_HOSTS:
             hint = "面板开放给了别的设备，在这里填服务器的密码不安全，请先改回只给本机用"
             return _error(hint, 400)
         return None
@@ -238,7 +239,7 @@ def create_app(panel: Panel) -> Flask:
     @app.post("/api/server")
     def set_up_server() -> Response:
         fields = ("address", "port", "user", "fingerprint", "password", "key", "passphrase")
-        panel.set_up_server(**_texts(*fields))
+        panel.set_up_server(**_texts(*fields), with_password=_body().get("with_password") is True)
         return jsonify(ok=True)
 
     @app.post("/api/server/<action>")

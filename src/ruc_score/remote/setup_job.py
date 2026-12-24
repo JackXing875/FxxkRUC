@@ -36,13 +36,20 @@ STEPS = (
 
 class Setup:
     def __init__(
-        self, server: Server, address: Address, fingerprint: str, password: str, key: Key | None
+        self,
+        server: Server,
+        address: Address,
+        fingerprint: str,
+        password: str,
+        key: Key | None,
+        with_password: bool,
     ) -> None:
         self._server = server
         self._address = address
         self._fingerprint = fingerprint
         self._password = password
         self._key = key
+        self._with_password = with_password
         self._answer = ""
         self._answered = Event()
         self._cancelled = False
@@ -121,6 +128,7 @@ class Setup:
             user=address.user,
             host_key=host.line,
             secret=seal(key, config),
+            with_password=self._with_password,
         )
         with contextlib.closing(connect(address, host, key=key)) as connection:
             self._next(2)

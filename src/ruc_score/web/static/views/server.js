@@ -107,10 +107,12 @@ export default function whereabouts(root, actions) {
           : [h('label', null, '私钥文件', file), field('私钥的密码（没有就不填）', { name: 'passphrase', type: 'password', required: false })]),
       );
     ask('password');
+    const along = h('input', { type: 'checkbox' });
     const submit = async (values) => {
       const [chosen] = secret.contains(file) ? file.files : [];
       if (chosen?.size > KEY_LIMIT) throw new Error('这个文件太大了，不是私钥');
-      await api('server', { method: 'POST', body: { ...filled, ...values, fingerprint, key: chosen ? await chosen.text() : '' } });
+      const key = chosen ? await chosen.text() : '';
+      await api('server', { method: 'POST', body: { ...filled, ...values, fingerprint, key, with_password: along.checked } });
       stage = '';
       await actions.refresh();
     };
@@ -126,7 +128,14 @@ export default function whereabouts(root, actions) {
           ],
       choice('登录方式', [['password', '密码'], ['key', '私钥文件']], 'password', ask),
       form(
-        [secret, h('p', { class: 'hint' }, clauses(`只在安装时用 ${user} 登录这一次，不保存。能管理这台服务器的人看得到上面的成绩和登录信息，不要用别人的服务器。`))],
+        [
+          secret,
+          h('p', { class: 'hint' }, clauses(`只在安装时用 ${user} 登录这一次，不保存。能管理这台服务器的人看得到上面的成绩和登录信息，不要用别人的服务器。`)),
+          state.account?.password_saved && [
+            h('label', { class: 'check' }, along, '保存的学校密码也放到服务器上'),
+            h('p', { class: 'hint' }, clauses('不勾的话，这台电脑上存的会删掉，下次续期要重新输入。')),
+          ],
+        ],
         submit,
         '开始安装',
         button('返回', () => go('address')),

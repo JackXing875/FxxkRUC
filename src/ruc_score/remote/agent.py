@@ -202,10 +202,10 @@ WantedBy=default.target
 """
 
 
-def _config(home: Path = DATA) -> Config:
+def _config(home: Path | None = None) -> Config:
     """设置都从电脑上搬来，这台服务器上的环境变量不算。换学校的地址只在测试时用。"""
     env = {key: value for key, value in os.environ.items() if key.endswith(("_CAS_URL", "_JW_URL"))}
-    return load_config({**env, "RUC_SCORE_HOME": str(home)})
+    return load_config({**env, "RUC_SCORE_HOME": str(home or DATA)})
 
 
 @contextlib.contextmanager

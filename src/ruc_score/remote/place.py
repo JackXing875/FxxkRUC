@@ -38,6 +38,8 @@ class Place:
     """服务器的身份。对不上就不连。"""
     secret: str
     """登录服务器用的私钥，加密过的。"""
+    with_password: bool = False
+    """保存在这台电脑上的学校密码，本人让不让一起搬过去。"""
 
     @property
     def away(self) -> bool:

@@ -14,6 +14,7 @@ from ruc_score import cli, web
 from ruc_score.config import Config, MonitorConfig
 from ruc_score.login import LoginService
 from ruc_score.monitor import Monitor
+from ruc_score.remote.place import Place
 from ruc_score.storage import State, Vault, import_session
 
 
@@ -119,6 +120,19 @@ def test_export_session_for_the_cloud(run, signed_in: LoginService, ruc: FakeRuc
     code, output = run("export-session")
     assert code == 0
     assert import_session(Vault(KEY), output)[1] == ruc.username
+
+
+def test_commands_while_running_on_a_server(run, signed_in: LoginService, config: Config) -> None:
+    run("check")
+    where = ("203.0.113.7", 22, "ruc-score", "ssh-ed25519 A")
+    Place("there", "move-1", 1.0, *where, secret="00").save(config.home)
+    for command in ("check", "watch", "login", "logout", "export-session"):
+        code, output = run(command)
+        assert (code, "现在在服务器上运行" in output) == (2, True), command
+    code, output = run("status")
+    assert (code, "服务器 203.0.113.7" in output) == (0, True)
+    assert "数据结构" in run("show")[1], "留的底还能看"
+    assert "照常运行" in run("web", "--stop")[1]
 
 
 def test_errors_do_not_mix_with_piped_output(

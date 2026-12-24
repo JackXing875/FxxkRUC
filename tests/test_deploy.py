@@ -1,0 +1,251 @@
+"""往服务器上装：看看合不合适，准备用户，装什么上去。脚本本身由 test_server_live.py 检查。"""
+
+from __future__ import annotations
+
+import io
+import json
+import re
+import tarfile
+from collections.abc import Callable
+from pathlib import Path
+from typing import Any
+
+import pytest
+import tomlkit
+
+from ruc_score import __version__
+from ruc_score.errors import ServerError
+from ruc_score.remote import deploy
+from ruc_score.remote.deploy import Machine
+from ruc_score.remote.ssh import Address, Done, Key, LoginRefused
+
+ROOT = Path(__file__).parents[1]
+GOOD = {
+    "system": "Linux",
+    "machine": "x86_64",
+    "name": "Ubuntu 24.04.2 LTS",
+    "uid": "0",
+    "glibc": "2.39",
+    "systemd": "255",
+    "space": "20000",
+    "curl": "/usr/bin/curl",
+    "tar": "/usr/bin/tar",
+    "gzip": "/usr/bin/gzip",
+    "sha256sum": "/usr/bin/sha256sum",
+    "loginctl": "/usr/bin/loginctl",
+}
+
+
+class Wire:
+    """记下运行了什么，按准备好的回答。"""
+
+    def __init__(self, *answers: Done, user: str = "root") -> None:
+        self.address = Address("203.0.113.7", 22, user)
+        self.commands: list[tuple[str, ...]] = []
+        self.data: list[bytes] = []
+        self._answers = list(answers)
+
+    def run(
+        self,
+        *command: str,
+        data: bytes = b"",
+        timeout: float = 60,
+        on_line: Callable[[str], None] | None = None,
+    ) -> Done:
+        self.commands.append(command)
+        self.data.append(data)
+        return self._answers.pop(0) if self._answers else Done(0, b"", "")
+
+
+def probe(**changes: str) -> Wire:
+    found = {**GOOD, **changes}
+    text = "".join(f"{name}={value}\n" for name, value in found.items())
+    return Wire(Done(0, text.encode(), ""))
+
+
+def test_suitable_servers() -> None:
+    assert deploy.examine(probe()) == Machine("Ubuntu 24.04.2 LTS", "x86_64", ())
+    sudo = deploy.examine(probe(uid="1000", sudo="yes", machine="aarch64"))
+    assert (sudo.arch, sudo.admin) == ("aarch64", ("sudo", "-n"))
+    assert deploy.examine(probe(uid="1000", sudo="")).admin is None
+    assert deploy.examine(probe(curl="", python3="/usr/bin/python3"))
+
+
+@pytest.mark.parametrize(
+    ("changes", "problem"),
+    [
+        ({"system": "FreeBSD"}, "只能放到 Linux"),
+        ({"machine": "i686"}, "处理器（i686）"),
+        ({"systemd": "219", "name": "CentOS Linux 7"}, "太旧了.*CentOS Linux 7"),
+        ({"systemd": ""}, "太旧了"),
+        ({"glibc": "2.17"}, "太旧了"),
+        ({"glibc": ""}, "太旧了"),
+        ({"curl": ""}, "缺少 curl"),
+        ({"gzip": ""}, "缺少 gzip"),
+        ({"space": "120"}, "硬盘快满了"),
+        ({"existing": "/root/.config/systemd/user/ruc-score.service"}, "autostart --off"),
+    ],
+)
+def test_unsuitable_servers(changes: dict[str, str], problem: str) -> None:
+    with pytest.raises(ServerError, match=problem):
+        deploy.examine(probe(**changes))
+
+
+@pytest.fixture
+def logins(monkeypatch: pytest.MonkeyPatch) -> list[Address]:
+    """用新的钥匙登录过哪些用户。"""
+    tried: list[Address] = []
+
+    class Session:
+        def close(self) -> None: ...
+
+    def connect(address: Address, host: Key, *, key: Key) -> Session:
+        tried.append(address)
+        return Session()
+
+    monkeypatch.setattr(deploy, "connect", connect)
+    return tried
+
+
+@pytest.mark.parametrize("admin", [(), ("sudo", "-n")])
+def test_a_user_of_its_own(admin: tuple[str, ...], logins: list[Address]) -> None:
+    key, wire = Key.generate(), Wire()
+    address = deploy.make_user(wire, Machine("", "x86_64", admin), key, key)
+    assert address.user == "ruc-score"
+    assert logins == [address], "新的登录要试一遍才算数"
+    prepare, authorize = wire.commands
+    assert prepare == (*admin, "sh", "-s", "--", "ruc-score")
+    assert authorize == (
+        *(*admin, "runuser", "-u", "ruc-score", "--"),
+        *("sh", "-s", "--", key.line),
+    )
+
+
+def test_without_the_right_to_add_users(logins: list[Address]) -> None:
+    key, wire = Key.generate(), Wire(user="student")
+    assert deploy.make_user(wire, Machine("", "x86_64", None), key, key).user == "student"
+    assert wire.commands == [("sh", "-s", "--", key.line)]
+    wire = Wire(Done(9, b"", ""), user="student")
+    with pytest.raises(ServerError, match="sudo loginctl enable-linger student"):
+        deploy.make_user(wire, Machine("", "x86_64", None), key, key)
+
+
+def test_server_that_limits_who_may_log_in(monkeypatch: pytest.MonkeyPatch) -> None:
+    def refuse(*_: Any, **__: Any) -> None:
+        raise LoginRefused("不让登录")
+
+    monkeypatch.setattr(deploy, "connect", refuse)
+    key = Key.generate()
+    with pytest.raises(ServerError, match=r"AllowUsers.*ruc-score"):
+        deploy.make_user(Wire(), Machine("", "x86_64", ()), key, key)
+
+
+def test_install() -> None:
+    wire = Wire()
+    deploy.install(wire, Machine("", "x86_64", ()), lambda _: None)
+    python, setup = wire.commands
+    assert deploy.CHECKSUMS["x86_64"] in python
+    assert [text.split("/")[2] for text in python if text.startswith("https://")] == [
+        "registry.npmmirror.com",
+        "github.com",
+    ]
+    assert setup[-1] == deploy.package()[0]
+    assert wire.data[-1] == deploy.package()[1]
+
+
+def test_problems_are_passed_on() -> None:
+    wire = Wire(Done(1, "正在下载 Python\n".encode(), "没能下载 Python，这台服务器可能上不了外网"))
+    with pytest.raises(ServerError, match="没能装上 Python：没能下载 Python"):
+        deploy.install(wire, Machine("", "x86_64", ()), lambda _: None)
+
+
+# ---- 让它做事 ----
+
+
+def test_asking() -> None:
+    wire = Wire(Done(0, json.dumps({"version": "1"}).encode(), ""))
+    assert deploy.ask(wire, "status") == {"version": "1"}
+    assert wire.commands[0][0].endswith("/current/bin/python")
+    deploy.ask(wire := Wire(Done(0, b"{}", "")), "begin", {"move": "x"}, build="2.3.0-abc")
+    assert wire.commands[0][0].endswith("/2.3.0-abc/bin/python")
+    assert json.loads(wire.data[0]) == {"move": "x"}
+
+
+@pytest.mark.parametrize(
+    ("done", "expected"),
+    [
+        (Done(0, b'{"error": "why"}', ""), deploy.Refused),
+        (Done(0, b'{"error": "why", "taken": true}', ""), deploy.Taken),
+        (Done(127, b"", "sh: 1: .local/share/ruc-score/current: not found"), deploy.NotInstalled),
+        (Done(1, b"", "MemoryError"), ServerError),
+        (Done(0, b"Welcome!", ""), ServerError),
+    ],
+)
+def test_bad_answers(done: Done, expected: type[Exception]) -> None:
+    with pytest.raises(expected) as caught:
+        deploy.ask(Wire(done), "status")
+    assert type(caught.value) is expected
+
+
+def test_removing_says_whose_it_is() -> None:
+    wire, key = Wire(), Key.generate()
+    deploy.remove(wire, "move-1", key)
+    assert wire.commands == [("sh", "-s", "--", "move-1", key.line)]
+
+
+# ---- 装上去的内容 ----
+
+
+def test_package() -> None:
+    build, archive = deploy.package()
+    assert build.startswith(f"{__version__}-")
+    with tarfile.open(fileobj=io.BytesIO(archive), mode="r:gz") as packed:
+        names = packed.getnames()
+        setup = packed.extractfile("ruc_score/remote/sh/remove.sh")
+        assert setup and b"\r" not in setup.read()
+    for needed in ("remote/agent.py", "remote/requirements.txt", "web/static/index.html"):
+        assert f"ruc_score/{needed}" in names
+    assert not [name for name in names if name.endswith(".pyc") or "/desktop/" in name]
+    assert len(archive) < 2_000_000
+
+
+def test_same_package_from_a_checkout_with_other_line_ends(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """两台电脑装的是同一个版本，就不该互相把服务器上的更新来更新去。"""
+    results = []
+    for end in (b"\n", b"\r\n"):
+        root = tmp_path / str(len(results)) / "ruc_score"
+        (root / "__pycache__").mkdir(parents=True)
+        (root / "__init__.py").write_bytes(end.join([b"a = 1", b"b = 2", b""]))
+        (root / "__pycache__" / f"{len(results)}.pyc").write_bytes(b"x")
+        monkeypatch.setattr(deploy.ruc_score, "__file__", str(root / "__init__.py"))
+        deploy.package.cache_clear()
+        results.append(deploy.package())
+    deploy.package.cache_clear()
+    assert results[0] == results[1]
+
+
+def test_scripts_are_plain_shell() -> None:
+    """服务器上的 sh 不一定是 bash。"""
+    for script in (ROOT / "src/ruc_score/remote/sh").glob("*.sh"):
+        text = script.read_text(encoding="utf-8")
+        assert not re.search(r"\[\[|^\s*(local|function) |<<<|\$'", text, re.M), script.name
+
+
+def test_locked_components() -> None:
+    """服务器上装的组件和桌面版的是同样的版本，直接用到的一个不少。"""
+    ours = (ROOT / "src/ruc_score/remote/requirements.txt").read_text(encoding="utf-8")
+    locked = (ROOT / "packaging/requirements.txt").read_text(encoding="utf-8")
+    entry = re.compile(r"^(?:([\w.-]+)==\S+ \\\n(?:    --hash=\S+(?: \\)?\n)+)", re.M)
+    everything = {found[0] for found in entry.finditer(locked)}
+    chosen = {found[1]: found[0] for found in entry.finditer(ours)}
+    assert set(chosen.values()) <= everything, "改过 requirements.txt 以后要运行 server_lock.py"
+    project = tomlkit.parse((ROOT / "pyproject.toml").read_text(encoding="utf-8")).unwrap()
+    direct = {
+        re.split(r"[\[<>=!~; ]", line)[0].lower()
+        for line in project["project"]["dependencies"]
+        if "python_version" not in line and "win32" not in line
+    }
+    assert direct - {"asyncssh"} <= {name.lower() for name in chosen}
+    assert "asyncssh" not in chosen

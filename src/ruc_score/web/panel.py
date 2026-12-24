@@ -294,6 +294,8 @@ class Panel:
         password: str,
         key: str,
         passphrase: str,
+        *,
+        with_password: bool,
     ) -> None:
         from ruc_score.remote.ssh import Address, Key
 
@@ -301,7 +303,7 @@ class Panel:
             raise ServerError("请填写密码，或者选一个私钥文件")
         private = Key.private(key, passphrase) if key else None
         found = Address.parse(address, port, user)
-        self.the_server().set_up(found, fingerprint, password, private)
+        self.the_server().set_up(found, fingerprint, password, private, with_password=with_password)
 
     # ---- 设置 ----
 

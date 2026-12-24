@@ -204,7 +204,15 @@ class Server:
         except ServerError as exc:
             self._here.changed(Result(Status.UNREACHABLE, str(exc)))
 
-    def set_up(self, address: Address, fingerprint: str, password: str, key: Key | None) -> None:
+    def set_up(
+        self,
+        address: Address,
+        fingerprint: str,
+        password: str,
+        key: Key | None,
+        *,
+        with_password: bool = False,
+    ) -> None:
         with self._changing:
             if self.setup and self.setup.running:
                 raise ServerError("前一次还没有做完，稍等一下")
@@ -213,7 +221,7 @@ class Server:
                 hint = "上次那台服务器上的程序还没有删掉，等它删掉再试"
                 raise ServerError(hint if left else "已经放在一台服务器上了")
             self.problem = ""
-            self.setup = Setup(self, address, fingerprint, password, key)
+            self.setup = Setup(self, address, fingerprint, password, key, with_password)
         self.setup.start()
 
     def answer(self, choice: str) -> None:
@@ -359,7 +367,7 @@ class Server:
         self.doing = "正在把记录搬过去"
         connection, build = link.connection(), deploy.package()[0]
         deploy.install(connection, deploy.examine(connection), self._say)
-        data = carry.pack(self.config, login=True)
+        data = carry.pack(self.config, login=True, password=place.with_password)
         self.doing = "正在启动服务器上的程序"
         try:
             link.do("begin", build, data=data)

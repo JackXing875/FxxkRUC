@@ -1,0 +1,842 @@
+"""放到服务器上运行：搬过去，看着那边，再搬回来；每一步都可能断在中间。
+
+这里的服务器是假的。真的登录、安装、运行由 test_server_live.py 检查。
+"""
+
+from __future__ import annotations
+
+import contextlib
+import json
+import time
+from collections.abc import Callable, Iterator
+from pathlib import Path
+from types import SimpleNamespace
+from typing import Any
+
+import pytest
+
+from ruc_score import __version__, settings
+from ruc_score.client import Session
+from ruc_score.client.courses import Category, Round, Section
+from ruc_score.config import Config, build_config
+from ruc_score.errors import ServerError, StateError
+from ruc_score.monitor import Result, Status
+from ruc_score.picks import Picks, Target
+from ruc_score.remote import carry, deploy, place, setup_job
+from ruc_score.remote import server as controller
+from ruc_score.remote.link import NotRunning, Reply
+from ruc_score.remote.place import Place
+from ruc_score.remote.server import Server
+from ruc_score.remote.ssh import Address, Dropped, Key, LoginRefused, Unfamiliar
+from ruc_score.storage import Credentials, State
+
+HOST = "203.0.113.7"
+CUT = Dropped("连接断了")
+
+
+class There:
+    """那台服务器。每一步都可以出事：做之前就断了，或者做完了，回答却没有收到。"""
+
+    def __init__(self) -> None:
+        self.installed = self.running = False
+        self.data: dict[str, Any] = {}
+        self.move = self.taken = ""
+        self.version, self.build = __version__, deploy.package()[0]
+        self.panel: dict[str, Any] = {
+            "monitor": {
+                "activity": "idle",
+                "status": "unchanged",
+                "problem": "",
+                "checked_at": 1.0,
+            },
+            "account": {"name": "林知夏"},
+            "history": [],
+            "notes": [],
+        }
+        self.done: list[str] = []
+        self.trouble: dict[str, Exception | Callable[[], None]] = {}
+        """{步骤: 出什么事}。步骤后面加了「!」，是做完以后才出事。"""
+
+    @contextlib.contextmanager
+    def step(self, name: str) -> Iterator[None]:
+        self._happen(name)
+        self.done.append(name)
+        yield
+        self._happen(f"{name}!")
+
+    def _happen(self, name: str) -> None:
+        trouble = self.trouble.pop(name, None)
+        if isinstance(trouble, Exception):
+            raise trouble
+        if trouble:
+            trouble()
+
+    # ---- 上面的程序做的，和 agent.py 里的意思一样 ----
+
+    def status(self, order: dict[str, Any], build: str) -> dict[str, Any]:
+        state = self.data.get("state", {}) if not self.taken else {}
+        session = state.get("session") or {}
+        return {
+            "version": self.version,
+            "build": self.build,
+            "move": self.move,
+            "owner": state.get("owner", ""),
+            "name": session.get("name", ""),
+        }
+
+    def begin(self, order: dict[str, Any], build: str) -> dict[str, Any]:
+        if self.move != order["move"]:
+            self.data, self.move, self.taken = order["data"], order["move"], ""
+        self.build, self.running = build, True
+        return {}
+
+    def start(self, order: dict[str, Any], build: str) -> dict[str, Any]:
+        self._insist_ours(order)
+        self.running, self.taken = True, ""
+        return {}
+
+    def switch(self, order: dict[str, Any], build: str) -> dict[str, Any]:
+        self.version, self.build, self.running = __version__, build, True
+        return {}
+
+    def stop(self, order: dict[str, Any], build: str) -> dict[str, Any]:
+        self._insist_ours(order)
+        self.running, self.taken = False, order["who"]
+        return {"data": self.data}
+
+    def export(self, order: dict[str, Any], build: str) -> dict[str, Any]:
+        self._insist_ours(order)
+        return {"data": {**self.data, "state": {**self.data["state"], "session": None}}}
+
+    def _insist_ours(self, order: dict[str, Any]) -> None:
+        if self.move != order["move"] or self.taken not in {"", order["who"]}:
+            raise deploy.Taken("另一台电脑把它搬走了")
+
+
+class Wire:
+    """代替 :class:`ruc_score.remote.link.Link`。"""
+
+    def __init__(self, there: There, place: Place) -> None:
+        self._there, self._place = there, place
+
+    def connection(self) -> There:
+        with self._there.step("connect"):
+            return self._there
+
+    def drop(self) -> None:
+        self._there.done.append("drop")
+
+    def do(self, command: str, build: str = "", **order: Any) -> dict[str, Any]:
+        order |= {"move": self._place.move, "who": self._place.secret}
+        with self._there.step(command):
+            if not self._there.installed:
+                raise deploy.NotInstalled("服务器上的程序不见了")
+            answer = getattr(self._there, command)(order, build)
+        return json.loads(json.dumps(answer))  # type: ignore[no-any-return]
+
+    def ask(self, method: str, target: str, body: bytes = b"", *, timeout: float = 15) -> Reply:
+        with self._there.step(target):
+            if not self._there.running:
+                raise NotRunning("服务器上的程序没有在运行")
+            return Reply(200, json.dumps({**self._there.panel, "move": self._there.move}).encode())
+
+    def remove(self) -> None:
+        with self._there.step("remove"):
+            if self._there.move in {"", self._place.move}:
+                self._there.installed = self._there.running = False
+
+
+class Computer:
+    """这台电脑上的查分和选课。"""
+
+    def __init__(self, config: Config) -> None:
+        self.config = config
+        self.running = True
+        self.told: list[Result | None] = []
+
+    def halt(self) -> None:
+        self.running = False
+
+    def resume(self, config: Config | None = None) -> None:
+        self.config, self.running = config or self.config, True
+
+    def mirror(self, config: Config) -> None:
+        self.config = config
+
+    def changed(self, result: Result | None = None) -> None:
+        self.told.append(result)
+
+
+@pytest.fixture
+def there(monkeypatch: pytest.MonkeyPatch) -> There:
+    there = There()
+
+    def install(connection: There, machine: Any, report: Callable[[str], None]) -> None:
+        with connection.step("install"):
+            report("正在安装组件")
+            connection.installed = True
+
+    monkeypatch.setattr(controller, "Link", lambda place, _: Wire(there, place))
+    monkeypatch.setattr(deploy, "examine", lambda _: SimpleNamespace(name="Ubuntu 24.04", admin=()))
+    monkeypatch.setattr(deploy, "install", install)
+    # 后台的线程不真的开，由测试一步一步地推
+    monkeypatch.setattr(controller, "Thread", lambda **_: SimpleNamespace(start=lambda: None))
+    return there
+
+
+@pytest.fixture
+def balloons(monkeypatch: pytest.MonkeyPatch) -> list[tuple[str, str]]:
+    shown: list[tuple[str, str]] = []
+    monkeypatch.setattr(controller, "_present", lambda title, text: shown.append((title, text)))
+    return shown
+
+
+@pytest.fixture
+def computer(tmp_path: Path, balloons: list[tuple[str, str]]) -> Computer:
+    config = build_config({"notify": [{"type": "bark", "key": "k"}]}, tmp_path / "home")
+    session = Session(token="jwt", username="2024200001", name="林知夏", method="wechat")
+    saved = Credentials("2024200001", "a secret")
+    config.store().save(State(session=session, owner="2024200001", credentials=saved))
+    carry.pick_store(config).save(Picks("2024200001", interval=15, targets=[target("史学概论")]))
+    return Computer(config)
+
+
+def target(name: str) -> Target:
+    section = Section(f"K-{name}", f"C-{name}", name)
+    return Target(section, Round("1", "1", "2026-2027-2"), Category("专业选修课", "12"))
+
+
+def record(*, with_password: bool = False) -> Place:
+    where = (HOST, 22, "ruc-score", "ssh-ed25519 A")
+    return Place("moving", "move-1", time.time(), *where, "me", with_password=with_password)
+
+
+def step(server: Server, times: int = 1) -> float:
+    """后台走这么多步，返回它打算过多久再来。"""
+    wait = 0.0
+    for _ in range(times):
+        if server.place and server._link:
+            wait = server._turn(server._link, server.place)
+    return wait
+
+
+def moved(computer: Computer) -> Server:
+    server = Server(computer)
+    server.move(record())
+    step(server, 2)
+    assert (server.place and server.place.phase, server.link) == ("there", "ok")
+    return server
+
+
+def on_disk(computer: Computer) -> str:
+    kept = Place.load(computer.config.home)
+    return kept.phase if kept else "here"
+
+
+# ---- 搬过去 ----
+
+
+def test_moves_everything(there: There, computer: Computer) -> None:
+    server = Server(computer)
+    server.move(record())
+    assert not computer.running
+    assert on_disk(computer) == "moving"  # 先记下来，再动手
+    step(server)
+    assert there.running, server.view()
+    assert on_disk(computer) == "there"
+    assert there.data["state"]["session"]["token"] == "jwt"
+    assert there.data["picks"]["interval"] == 15
+    assert there.data["settings"]["notify"] == [{"type": "bark", "key": "k"}]
+    kept = computer.config.store().load()  # 登录跟着走了，这边不留，名字还用来显示
+    assert kept.session and (kept.session.name, kept.session.token) == ("林知夏", "")
+    assert kept.credentials is None
+
+
+@pytest.mark.parametrize("agreed", [False, True])
+def test_saved_password_moves_only_if_agreed(
+    agreed: bool, there: There, computer: Computer
+) -> None:
+    server = Server(computer)
+    server.move(record(with_password=agreed))
+    step(server)
+    assert bool(there.data["state"]["credentials"]) == agreed
+    assert computer.config.store().load().credentials is None, "只存在运行的那个地方"
+    server.bring_back()
+    step(server)
+    assert bool(computer.config.store().load().credentials) == agreed
+
+
+@pytest.mark.parametrize("restart", [False, True])
+@pytest.mark.parametrize("at", ["connect", "install", "begin", "begin!"])
+def test_goes_on_moving_after_a_break(
+    at: str, restart: bool, there: There, computer: Computer
+) -> None:
+    there.trouble[at] = CUT
+    server = Server(computer)
+    server.move(record())
+    step(server)
+    assert (server.view()["phase"], server.link) == ("moving", "lost")
+    assert not computer.running, "说不准那边开始了没有，这边就不能运行"
+    if restart:
+        server = Server(computer)
+        assert server.away
+        server.start()
+    step(server, 2)
+    assert (on_disk(computer), server.link) == ("there", "ok")
+    assert there.running
+    assert not computer.running
+    assert there.data["state"]["session"]["token"] == "jwt"
+
+
+def test_stays_here_if_it_will_not_start_there(there: There, computer: Computer) -> None:
+    there.trouble["begin!"] = deploy.Refused("服务器上的程序没能启动：内存不够")
+    server = Server(computer)
+    server.move(record())
+    step(server)
+    assert computer.running
+    assert not there.running
+    assert on_disk(computer) == "here"
+    assert server.view() == {
+        "phase": "here",
+        "problem": "没有搬成。服务器上的程序没能启动：内存不够",
+    }
+    session = computer.config.store().load().session
+    assert session and session.token == "jwt", "登录还在这边"
+
+
+def test_does_not_come_back_until_the_other_side_is_surely_off(
+    there: There, computer: Computer
+) -> None:
+    """那边说没能启动，去删的时候又断了：可能还在反复重启。"""
+    there.trouble |= {"begin!": deploy.Refused("没能启动"), "remove": CUT}
+    server = Server(computer)
+    server.move(record())
+    step(server)
+    assert not computer.running
+    assert on_disk(computer) == "moving"
+    step(server, 2)
+    assert there.running
+    assert on_disk(computer) == "there"
+
+
+def test_nothing_changes_if_this_side_will_not_stop(there: There, computer: Computer) -> None:
+    def halt() -> None:
+        raise ServerError("正在进行的查分一直没有停下来，过几分钟再试")
+
+    computer.halt = halt  # type: ignore[method-assign]
+    server = Server(computer)
+    with pytest.raises(ServerError, match="没有停下来"):
+        server.move(record())
+    assert computer.running
+    assert on_disk(computer) == "here"
+    assert there.done == []
+
+
+# ---- 搬回来 ----
+
+
+def test_brings_everything_back(there: There, computer: Computer) -> None:
+    server = moved(computer)
+    there.data["picks"] = Picks("2024200001", targets=[target("目录学")]).to_dict()
+    there.data["settings"]["monitor"]["interval_minutes"] = 33
+    server.bring_back()
+    step(server)
+    assert computer.running
+    assert not there.running
+    assert computer.config.monitor.interval_minutes == 33
+    assert [t.section.name for t in carry.pick_store(computer.config).load().targets] == ["目录学"]
+    state = computer.config.store().load()
+    assert state.session and state.session.token == "jwt"
+    step(server)
+    assert not there.installed
+    assert server.view() == {"phase": "here", "problem": ""}
+
+
+@pytest.mark.parametrize("restart", [False, True])
+@pytest.mark.parametrize("at", ["status", "stop", "stop!", "remove", "remove!"])
+def test_goes_on_moving_back_after_a_break(
+    at: str, restart: bool, there: There, computer: Computer
+) -> None:
+    server = moved(computer)
+    there.trouble[at] = CUT
+    server.bring_back()
+    step(server, 2 if "remove" in at else 1)
+    assert computer.running == ("remove" in at), "确定那边停了，这边才开始"
+    if restart:
+        server = Server(computer)
+        assert server.away == ("remove" not in at)
+        server.start()
+    step(server, 2)
+    assert on_disk(computer) == "here"
+    assert computer.running or restart  # 重新打开的程序，由面板自己开始运行
+    assert not there.running
+    assert not there.installed
+    kept = computer.config.store().load()
+    assert kept.session and kept.session.token == "jwt"
+
+
+def test_deleted_while_moving_back(there: There, computer: Computer) -> None:
+    """已经停下又删掉了，这边却没收到：用留的底接着来，选课等本人核对。"""
+    server = moved(computer)
+    there.installed = there.running = False
+    server.bring_back()
+    step(server)
+    assert computer.running
+    assert not carry.pick_store(computer.config).load().on
+    step(server)
+    assert on_disk(computer) == "here"
+
+
+def test_already_deleted_and_the_key_too(there: There, computer: Computer) -> None:
+    server = moved(computer)
+    server.bring_back()
+    there.trouble["remove!"] = CUT
+    step(server, 2)
+    assert on_disk(computer) == "left"
+    there.trouble["remove"] = LoginRefused("服务器不认这台电脑的钥匙了")  # 钥匙是最后删的
+    step(server)
+    assert on_disk(computer) == "here"
+
+
+# ---- 本人点的，比做到一半的事要紧 ----
+
+
+def test_giving_up_in_the_middle_of_moving(there: There, computer: Computer) -> None:
+    server = Server(computer)
+    server.move(record())
+    there.trouble["begin!"] = server.give_up
+    step(server)
+    assert on_disk(computer) == "left"
+    assert computer.running
+    assert carry.pick_store(computer.config).load().on, "还没搬完，清单没有变过"
+    step(server)
+    assert not there.running
+    assert on_disk(computer) == "here"
+
+
+def test_changing_ones_mind_in_the_middle_of_moving_back(there: There, computer: Computer) -> None:
+    server = moved(computer)
+    server.bring_back()
+    there.trouble["stop!"] = server.stay
+    step(server)
+    assert on_disk(computer) == "there"
+    assert not computer.running
+    step(server)
+    assert there.running
+    assert server.link == "ok"
+
+
+@pytest.mark.parametrize("act", ["bring_back", "stay", "give_up"])
+def test_clicks_that_came_too_late(act: str, there: There, computer: Computer) -> None:
+    with pytest.raises(ServerError, match="情况已经变了"):
+        getattr(Server(computer), act)()
+    assert computer.running
+
+
+def test_giving_up_is_only_for_a_lost_server(there: There, computer: Computer) -> None:
+    server = moved(computer)
+    with pytest.raises(ServerError, match="请用「搬回这台电脑」"):
+        server.give_up()
+    there.trouble["/api/state"] = CUT
+    step(server)
+    server.give_up()
+    assert computer.running
+    picks = carry.pick_store(computer.config).load()
+    assert not picks.on
+    assert "核对一下" in picks.events[-1].text
+    step(server)  # 后来又连得上了，就去停掉它
+    assert not there.running
+    assert on_disk(computer) == "here"
+
+
+# ---- 看着那边 ----
+
+
+def test_losing_contact_starts_nothing_here(
+    there: There,
+    computer: Computer,
+    balloons: list[tuple[str, str]],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    server, online, waits = moved(computer), False, []
+    monkeypatch.setattr(server, "_online", lambda: online)
+    now = time.time()
+    for minutes in range(0, 40, 2):
+        monkeypatch.setattr(controller.time, "time", lambda now=now + minutes * 60: now)
+        online = minutes > 20  # 开始是这台电脑自己断了网，不能怪服务器
+        there.trouble["/api/state"] = there.trouble["connect"] = there.trouble["status"] = CUT
+        waits.append(step(server))
+        assert not computer.running
+        assert on_disk(computer) == "there"
+        assert bool(balloons) == online
+    assert len(balloons) == 1
+    assert waits[:6] == [5, 10, 20, 40, 80, 120]
+    assert max(waits) == 120
+    assert server.latest() is None, "不能把旧的当成现在的"
+    there.trouble.clear()
+    step(server)
+    assert (server.link, server.problem) == ("ok", "")
+
+
+@pytest.mark.parametrize(
+    ("reason", "link"),
+    [
+        (LoginRefused("服务器不认这台电脑的钥匙了"), "refused"),
+        (Unfamiliar("指纹和上次不一样"), "refused"),
+        (deploy.Taken("另一台电脑把它搬走了"), "taken"),
+        (deploy.NotInstalled("服务器上的程序不见了"), "gone"),
+    ],
+)
+def test_shut_out(
+    reason: ServerError,
+    link: str,
+    there: There,
+    computer: Computer,
+    balloons: list[tuple[str, str]],
+) -> None:
+    server = moved(computer)
+    for _ in range(3):
+        there.trouble["/api/state"] = there.trouble["status"] = reason
+        assert step(server) >= 600, "等本人决定，不用一直试"
+    assert (server.link, server.problem) == (link, str(reason))
+    assert not computer.running
+    assert len(balloons) == 1
+    server.give_up()
+    assert computer.running
+
+
+def test_another_computer_put_its_own_there(there: There, computer: Computer) -> None:
+    server = moved(computer)
+    there.move, there.data = "move-2", {"state": State(owner="2024200002").to_dict()}
+    step(server)
+    assert server.link == "taken"
+    assert computer.config.store().load().owner == "2024200001", "不能把别人的抄过来"
+    server.give_up()
+    step(server)
+    assert on_disk(computer) == "here"
+    assert there.running, "那是别人的，不能停"
+
+
+def test_another_computer_moved_it_back(there: There, computer: Computer) -> None:
+    server = moved(computer)
+    there.running, there.taken = False, "someone else"
+    step(server)
+    assert server.link == "taken"
+    assert not there.running, "不能又把它启动起来"
+    server.bring_back()  # 两台电脑差不多同时点了搬回去
+    step(server)
+    assert on_disk(computer) == "there"
+    assert not computer.running
+
+
+def test_starts_it_again_if_it_stopped(there: There, computer: Computer) -> None:
+    server = moved(computer)
+    there.running = False
+    step(server)
+    assert there.running
+    assert server.link == "ok"
+
+
+def test_keeps_a_copy(there: There, computer: Computer, monkeypatch: pytest.MonkeyPatch) -> None:
+    server = moved(computer)
+    there.data["settings"]["monitor"]["interval_minutes"] = 44
+    copies = there.done.count("export")
+    step(server, 3)
+    assert there.done.count("export") == copies
+    later = time.time() + 700
+    monkeypatch.setattr(controller.time, "time", lambda: later)
+    step(server)
+    assert computer.config.monitor.interval_minutes == 44
+    assert computer.config.store().load().session is None, "登录不抄"
+
+
+def test_results_reach_the_tray(there: There, computer: Computer) -> None:
+    server = moved(computer)
+    computer.told.clear()
+    step(server)
+    assert computer.told == [None]  # 没有新的结果
+    there.panel["monitor"].update(checked_at=2.0, status="updated")
+    step(server)
+    assert Result(Status.UPDATED, "") in computer.told
+
+
+def test_notes_are_shown_once(
+    there: There, computer: Computer, balloons: list[tuple[str, str]]
+) -> None:
+    server = moved(computer)
+    there.panel["notes"] = [{"at": 5.0, "title": "出分了", "text": "史学概论 95"}]
+    step(server, 2)
+    server.latest()
+    assert balloons == [("出分了", "史学概论 95")]
+
+
+def test_text_from_the_server_is_only_text(monkeypatch: pytest.MonkeyPatch) -> None:
+    sent: list[Any] = []
+    monkeypatch.setattr(
+        controller, "Desktop", lambda _: SimpleNamespace(send=lambda message: sent.append(message))
+    )
+    controller._present("标" * 500, "字" * 5000)
+    (message,) = sent
+    assert (len(message.title), len(message.text)) == (80, 240)
+    assert not message.image
+
+
+# ---- 版本 ----
+
+
+def test_updates_an_older_program(there: There, computer: Computer) -> None:
+    server = moved(computer)
+    there.version, there.build = "1.0.0", "1.0.0-abc"
+    server.link = "connecting"
+    step(server)
+    assert there.build == deploy.package()[0]
+    assert server.link == "ok"
+
+
+def test_keeps_the_old_one_running_if_the_update_fails(there: There, computer: Computer) -> None:
+    server = moved(computer)
+    there.version, there.build = "1.0.0", "1.0.0-abc"
+    there.trouble["switch"] = deploy.Refused("新版本没能启动，已经换回原来的")
+    server.link = "connecting"
+    assert step(server) >= 600
+    assert server.link == "older"
+    assert "还是旧版本 1.0.0" in server.problem
+    server.bring_back()
+    step(server, 2)
+    assert computer.running
+    assert on_disk(computer) == "here"
+
+
+def test_does_not_touch_a_newer_program(there: There, computer: Computer) -> None:
+    server = moved(computer)
+    there.version, there.build = "99.0.0", "99.0.0-abc"
+    server.link = "connecting"
+    step(server)
+    assert server.link == "newer"
+    assert there.build == "99.0.0-abc"
+    server.bring_back()  # 数据可能看不懂，先不搬
+    step(server)
+    assert on_disk(computer) == "there"
+    assert there.running
+    assert not computer.running
+
+
+# ---- 转给那边的操作 ----
+
+
+def test_relay(there: There, computer: Computer) -> None:
+    server = Server(computer)
+    with pytest.raises(ServerError, match="正在连接服务器"):
+        server.relay("POST", "/api/check", timeout=1)
+    server.move(record())
+    with pytest.raises(ServerError, match="正在搬"):
+        server.relay("POST", "/api/check", timeout=1)
+    step(server, 2)
+    assert server.relay("GET", "/api/settings", timeout=1).status == 200
+    copies = there.done.count("export")
+    server.relay("PUT", "/api/settings", b"{}", timeout=1)
+    step(server)
+    assert there.done.count("export") == copies + 1, "刚改过，马上留一份底"
+
+
+def test_check_from_the_menu_without_contact(there: There, computer: Computer) -> None:
+    server = moved(computer)
+    there.trouble["/api/state"] = CUT
+    step(server)
+    computer.told.clear()
+    server.check_soon()
+    assert computer.told == [Result(Status.UNREACHABLE, str(CUT))]
+
+
+def test_diagnosis_does_not_name_the_server(there: There, computer: Computer) -> None:
+    """诊断的结果是要贴给别人看的。"""
+    server = moved(computer)
+    there.trouble["/api/doctor"] = Dropped(f"和 {HOST}:22 的连接断了")
+    (found,) = server.diagnose()
+    assert found["level"] == "failed"
+    assert HOST not in found["detail"]
+
+
+def test_record_that_cannot_be_read(computer: Computer) -> None:
+    """不知道在哪里运行，就哪里都不能开始。"""
+    (computer.config.home / place.RECORD).write_text("{", encoding="utf-8")
+    with pytest.raises(StateError, match="不知道是不是正在服务器上运行"):
+        Server(computer)
+
+
+def test_data_from_an_incompatible_program(computer: Computer) -> None:
+    before = computer.config.store().load()
+    with pytest.raises(StateError, match="看不懂搬来的内容"):
+        carry.unpack(computer.config, {"state": {"surprise": 1}, "picks": {}, "settings": {}})
+    assert computer.config.store().load() == before
+
+
+def test_settings_from_the_environment_win(computer: Computer) -> None:
+    data = settings.pack(computer.config)
+    data["monitor"]["interval_minutes"] = 55
+    computer.config.read_only = True
+    assert settings.unpack(computer.config, data) is computer.config
+
+
+# ---- 第一次用 ----
+
+
+class Setting:
+    """装到服务器上的过程，由测试决定服务器怎么样。"""
+
+    def __init__(self, server: Server, there: There) -> None:
+        self.server, self.there = server, there
+        self.identity = Key.generate()
+        self.seen: dict[str, Any] = {}
+        self.school: Exception | None = None
+
+    def begin(self, fingerprint: str = "", password: str = "pass-word-1") -> None:
+        fingerprint = fingerprint or self.identity.fingerprint
+        self.server.set_up(Address(HOST, 22, "root"), fingerprint, password, None)
+
+    def until(self, condition: Callable[[dict[str, Any] | None], Any]) -> dict[str, Any] | None:
+        deadline = time.monotonic() + 10
+        while True:
+            view = self.server.setup.view() if self.server.setup else None
+            if condition(view):
+                return view
+            assert time.monotonic() < deadline, view
+            time.sleep(0.01)
+
+    def end(self) -> dict[str, Any] | None:
+        return self.until(lambda view: view is None or not view["running"])
+
+
+@pytest.fixture
+def setting(there: There, computer: Computer, monkeypatch: pytest.MonkeyPatch) -> Setting:
+    setting = Setting(Server(computer), there)
+
+    def connect(address: Address, host: Key, *, password: str = "", key: Key | None = None) -> Any:
+        setting.seen[address.user] = password or key
+        return SimpleNamespace(close=lambda: None, step=there.step, there=there)
+
+    def install(connection: Any, machine: Any, report: Callable[[str], None]) -> None:
+        with there.step("install"):
+            report("正在安装组件（1/22）")
+            there.installed = True
+
+    def ask(connection: Any, command: str, *, build: str) -> dict[str, Any]:
+        with there.step(command):
+            if command == "status":
+                return there.status({}, build)
+            if setting.school:
+                raise setting.school
+            return {}
+
+    monkeypatch.setattr(setup_job, "host_key", lambda _: setting.identity)
+    monkeypatch.setattr(setup_job, "connect", connect)
+    monkeypatch.setattr(deploy, "make_user", lambda *_: Address(HOST, 22, deploy.USER))
+    monkeypatch.setattr(deploy, "install", install)
+    monkeypatch.setattr(deploy, "ask", ask)
+    return setting
+
+
+def test_sets_up_a_new_server(setting: Setting, there: There, computer: Computer) -> None:
+    setting.begin()
+    assert setting.end() is None
+    place = setting.server.place
+    assert place and (place.phase, place.host, place.user) == ("moving", HOST, "ruc-score")
+    assert setting.seen["root"] == "pass-word-1"
+    assert isinstance(setting.seen["ruc-score"], Key)
+    kept = (computer.config.home / "server.json").read_text(encoding="utf-8")
+    assert "pass-word-1" not in kept
+    assert "PRIVATE KEY" not in kept
+    assert not computer.running
+
+
+def test_someone_else_answers(setting: Setting, computer: Computer) -> None:
+    """看指纹和填密码之间，换了一台服务器来回答：密码不能交给它。"""
+    setting.begin(fingerprint="SHA256:something-else")
+    view = setting.end()
+    assert view and "指纹和刚才不一样" in view["error"]
+    assert setting.seen == {}
+    assert computer.running
+
+
+@pytest.mark.parametrize("at", ["install", "status", "school"])
+def test_broken_off_while_installing(
+    at: str, setting: Setting, there: There, computer: Computer
+) -> None:
+    there.trouble[at] = CUT
+    setting.begin()
+    view = setting.end()
+    assert view and view["error"] == str(CUT)
+    assert computer.running, "还没有搬，这边一直照常运行"
+    assert on_disk(computer) == "left"
+    assert not setting.server.away
+    step(setting.server)
+    assert not there.installed
+    assert on_disk(computer) == "here"
+    setting.server.dismiss_setup()
+    assert setting.server.setup is None
+
+
+def test_server_that_cannot_reach_the_school(
+    setting: Setting, there: There, computer: Computer
+) -> None:
+    setting.school = deploy.Refused("连不上 cas.ruc.edu.cn")
+    setting.begin()
+    view = setting.end()
+    assert view and "打不开学校的网站" in view["error"]
+    assert computer.running
+
+
+def test_cancelling(setting: Setting, there: There, computer: Computer) -> None:
+    there.trouble["install"] = lambda: setting.server.dismiss_setup()
+    setting.begin()
+    view = setting.end()
+    assert view and view["error"] == "没有装，还在这台电脑上运行"
+    assert computer.running
+    step(setting.server)
+    assert on_disk(computer) == "here"
+
+
+def test_only_one_at_a_time(setting: Setting, there: There, computer: Computer) -> None:
+    there.installed, there.data = True, {"state": State(owner="2024200001").to_dict()}
+    setting.begin()
+    setting.until(lambda view: view and view["question"])
+    with pytest.raises(ServerError, match="前一次还没有做完"):
+        setting.begin()
+    setting.server.dismiss_setup()
+    setting.end()
+    with pytest.raises(ServerError, match="还没有删掉"):
+        setting.begin()
+
+
+@pytest.mark.parametrize("choice", ["theirs", "mine"])
+def test_there_is_one_already(
+    choice: str, setting: Setting, there: There, computer: Computer
+) -> None:
+    theirs = State(owner="2024200001", session=Session(name="林知夏", token="there"))
+    there.data, there.move = {"state": theirs.to_dict(), "picks": Picks().to_dict()}, "move-0"
+    there.data["settings"] = settings.pack(computer.config)
+    there.installed = there.running = True
+    setting.begin()
+    view = setting.until(lambda view: view and view["question"])
+    assert view and [one["key"] for one in view["question"]["choices"]] == ["theirs", "mine"]
+    assert "1 个班要在那边重新加" in view["question"]["text"]
+    assert computer.running
+    setting.server.answer("neither")  # 不认识的答案不算
+    assert setting.server.setup and setting.server.setup.question
+    setting.server.answer(choice)
+    assert setting.end() is None
+    step(setting.server, 2)
+    assert setting.server.link == "ok"
+    assert there.data["state"]["session"]["token"] == ("there" if choice == "theirs" else "jwt")
+    kept = computer.config.store().load().session
+    assert kept is None or not kept.token
+
+
+def test_somebody_elses_is_not_offered(setting: Setting, there: There, computer: Computer) -> None:
+    there.installed, there.data = True, {"state": State(owner="2023299999").to_dict()}
+    setting.begin()
+    view = setting.until(lambda view: view and view["question"])
+    assert view and [one["key"] for one in view["question"]["choices"]] == ["mine"]
+    assert "不是同一个账号" in view["question"]["text"]
+    setting.server.dismiss_setup()
+    setting.end()

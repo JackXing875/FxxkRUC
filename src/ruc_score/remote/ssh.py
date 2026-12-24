@@ -34,7 +34,6 @@ LIMIT = 8 * 1024 * 1024
 """服务器一次最多说这么多。再多就是出错了，不能一直收下去。"""
 
 KEY_NAME = "RUC-Score"
-WRONG_KEY = "这不是能用的私钥文件"
 
 # 它会把地址、用户名和运行的每一条命令写进日志，而日志是要贴给别人看的
 logging.getLogger("asyncssh").setLevel(logging.WARNING)
@@ -78,9 +77,10 @@ class Address:
         host = host.strip("[]")
         if not re.fullmatch(r"[\w.:%-]+", host) or host.startswith("-"):
             raise ServerError(f"{host!r} 不像是服务器的地址")
-        number = int(str(port)) if str(port or 22).isdigit() and str(port) else 22
+        typed = str(port).strip() or "22"
+        number = int(typed) if re.fullmatch(r"\d{1,5}", typed) else 0
         if not 0 < number < 65536:
-            raise ServerError(f"端口要在 1 到 65535 之间，现在是 {number}")
+            raise ServerError(f"端口要在 1 到 65535 之间，现在是 {typed}")
         user = (name or user).strip()
         if not user:
             raise ServerError("请填写登录服务器用的用户名")
@@ -112,14 +112,13 @@ class Key:
         try:
             return cls(asyncssh.import_private_key(text, passphrase or None))
         except asyncssh.KeyEncryptionError:
-            hint = "私钥的密码不对" if passphrase else "这个私钥有密码，请填上"
-            raise ServerError(hint) from None
-        except asyncssh.KeyImportError:
-            if not passphrase and "ENCRYPTED" in text:
+            raise ServerError("私钥的密码不对") from None
+        except (UnicodeError, ValueError) as exc:
+            if "Passphrase must" in str(exc):
                 raise ServerError("这个私钥有密码，请填上") from None
-            raise ServerError(WRONG_KEY) from None
-        except (UnicodeError, ValueError):
-            raise ServerError(WRONG_KEY) from None
+            if "decrypt" in str(exc):
+                raise ServerError("私钥的密码不对") from None
+            raise ServerError("这不是能用的私钥文件") from None
 
     @classmethod
     def public(cls, text: str) -> Key:
@@ -343,6 +342,8 @@ def _wait(job: Coroutine[Any, Any, T], timeout: float, address: Address, late: s
         raise Unfamiliar(f"{address} 的指纹和上次不一样，重装过系统就会这样") from None
     except asyncssh.ConnectionLost as exc:
         raise Dropped(f"和 {address} 的连接断了：{exc.reason}") from None
+    except (ConnectionResetError, ConnectionAbortedError, BrokenPipeError):
+        raise Dropped(f"和 {address} 的连接断了") from None
     except (asyncssh.Error, OSError, asyncio.TimeoutError, CancelledError) as exc:
         slow = isinstance(exc, asyncio.TimeoutError | TimeoutError)
         raise ServerError(late if late and slow else _explain(exc, address)) from None
