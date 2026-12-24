@@ -72,8 +72,10 @@ class Question:
 
 
 class Picker:
-    def __init__(self, monitor: Monitor) -> None:
+    def __init__(self, monitor: Monitor, hours: tuple[int, int] = DAYTIME) -> None:
+        """``hours`` 是一天里学校会放出名额的时段。"""
         self.monitor = monitor
+        self.hours = hours
         config = monitor.config
         self.store = SealedStore(config.home / "picks.enc", config.resolve_key(), Picks)
         self.phase: Phase = "empty"
@@ -323,7 +325,7 @@ class Picker:
             self._soon = 0
         openings = [_until_open(target.round, now) for target in picks.waiting]
         opening = min((wait for wait in openings if wait), default=IDLE_SECONDS)
-        morning = seconds_until(DAYTIME, now)
+        morning = seconds_until(self.hours, now)
         if morning:
             return "night", min(NIGHT_SECONDS, morning, opening)
         return "watching", min(picks.interval * random.uniform(0.8, 1.2), opening)  # noqa: S311

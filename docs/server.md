@@ -71,6 +71,15 @@ sudo loginctl terminate-user ruc-score
 sudo userdel -r ruc-score
 ```
 
+中间提示 `not logged in` 或者 `mail spool not found` 都不要紧，接着运行下一行。
+
+如果当时填的用户没有管理员权限，程序装在它自己的目录里。用这个用户登录，运行：
+
+```
+systemctl --user disable --now ruc-score
+rm -r ~/.local/share/ruc-score
+```
+
 只想看看它的日志：
 
 ```

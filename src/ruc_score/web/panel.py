@@ -27,7 +27,7 @@ from ruc_score.errors import (
 from ruc_score.login import PendingPassword, PendingWeChat
 from ruc_score.monitor import Monitor, Result, Status
 from ruc_score.notify import Notifier
-from ruc_score.picker import Picker
+from ruc_score.picker import DAYTIME, Picker
 from ruc_score.remote.outbox import Outbox
 from ruc_score.remote.place import Place
 from ruc_score.web import view
@@ -66,7 +66,8 @@ class Panel:
         outbox: Outbox | None = None,
     ) -> None:
         self.monitor = monitor
-        self.picker = Picker(monitor)
+        # 演示在夜里也要看得到选上的过程
+        self.picker = Picker(monitor, (0, 24 * 60) if demo else DAYTIME)
         self.token = token
         self.demo = demo
         self.shell = shell
