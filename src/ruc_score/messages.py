@@ -8,13 +8,14 @@ from typing import Any
 
 from jinja2 import Environment, PackageLoader
 
-from ruc_score.config import CHINA
+from ruc_score.client.courses import Section
 from ruc_score.diff import Change, FieldChange
 from ruc_score.grading import format_point, letter
-from ruc_score.models import Course, Snapshot, short_name
+from ruc_score.models import CHINA, Course, Snapshot, short_name
 from ruc_score.notify import Compose, Message
 
 SCORE_PAGE = "https://jw.ruc.edu.cn/Njw2017/index.html#/student/course-score-search/"
+COURSE_PAGE = "https://jw.ruc.edu.cn/Njw2017/index.html#/student/student-choice-center/"
 
 
 def grades_changed(changes: list[Change], before: Snapshot, after: Snapshot) -> Compose:
@@ -112,6 +113,51 @@ def monitoring_broken(reason: str, how: str) -> Compose:
             f"它会继续重试。请{how}，看看是哪里的问题。",
         ],
     )
+
+
+# ---- 自动选课 ----
+
+
+def seat_taken(section: Section, notes: list[str]) -> Compose:
+    return _picking(f"选上了：{section.name}", [*_about(section), *notes])
+
+
+def seat_blocked(section: Section, hurdle: str) -> Compose:
+    title = f"有名额，但没有替你选：{section.name}"
+    return _picking(title, [*_about(section), f"剩 {section.free} 个名额。{hurdle}。"])
+
+
+def pick_stopped(section: Section, reason: str) -> Compose:
+    return _picking(f"不再等名额了：{section.name}", [*_about(section), f"{reason}。"])
+
+
+def picking_over(won: list[str], missed: list[str]) -> Compose:
+    lines = [f"选上了：{'、'.join(won)}。" if won else "", f"没等到：{'、'.join(missed)}。"]
+    return _picking("这一轮选课结束了", [line for line in lines if line])
+
+
+def picking_stuck(reason: str) -> Compose:
+    lines = [f"已经十分钟没能查到名额：{reason}", "还在继续试。着急的话，先到官网上看看。"]
+    return _picking("自动选课暂时停了", lines)
+
+
+def _picking(title: str, lines: list[str]) -> Compose:
+    def compose(detail: str) -> Message:
+        if detail == "minimal":
+            return _message(
+                "自动选课有新消息", ["打开面板查看详情。"], url=COURSE_PAGE, urgent=True
+            )
+        return _message(title, lines, url=COURSE_PAGE, urgent=True)
+
+    return compose
+
+
+def _about(section: Section) -> list[str]:
+    about = "，".join(filter(None, [section.title, section.teacher, *section.times]))
+    return [f"{about}。"] if about else []
+
+
+# ---- 测试 ----
 
 
 def test_message() -> Compose:

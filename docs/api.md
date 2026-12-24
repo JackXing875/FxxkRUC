@@ -2,7 +2,7 @@
 
 RUC-Score 用到的登录流程和接口，2026 年 12 月整理，全部来自官网页面自己的请求和公开的前端代码。学校随时可能调整，排查问题时先运行 `ruc-score doctor`，它会逐条验证这里的内容。
 
-代码在 [cas.py](../src/ruc_score/client/cas.py)（登录）和 [jw.py](../src/ruc_score/client/jw.py)（查询）。
+代码在 [cas.py](../src/ruc_score/client/cas.py)（登录）、[jw.py](../src/ruc_score/client/jw.py)（查询）和 [courses.py](../src/ruc_score/client/courses.py)（选课）。
 
 ## 登录
 
@@ -106,12 +106,63 @@ Referer: https://jw.ruc.edu.cn/Njw2017/index.html
 
 ### 错误码
 
+选课的错误码另外列在[后面](#提交)。
+
 | 代码 | 含义 | 程序的处理 |
 | --- | --- | --- |
 | `security.httpstatu.401.1006` | 登录已过期 | 用统一身份认证的 Cookie 重新换取 token |
 | `security.httpstatu.401.1004` | 账号已在别处登录 | 暂停半小时 |
 | `security.httpstatu.401.3021` | 在线终端数过多 | 暂停半小时 |
 | `HTTP_STATUS.429` | 请求太频繁 | 拉长间隔 |
+
+## 选课
+
+来自 `/Njw2017/student/student-choice-center/` 下面的页面。按官网的先后顺序是：
+
+| 步骤 | 接口 | 说明 |
+| --- | --- | --- |
+| 有哪几轮 | `/jwxtpt/v1/xsd/stuCourseCenterController/findXsxkjdList` | 列表在 `resRmd.items`。`isShow` 是 `1` 的可以进入；`xkkssj`、`xkjssj` 是起止时间，`mtkssj`、`mtjssj` 是每天的起止时间 |
+| 进入一轮 | `/jwxtpt/v1/xsd/stuCourseCenterController/findZxxkByEntry` | 必须先调用它，后面的才认。`xkkzMap` 是这一轮的规则，`showXklbList` 是有哪几种选课，`16` 是常规选课 |
+| 有哪几类课 | `/jwxtpt/v1/xsd/stuCourseCenterController/findXsxkjdByOne` | 在 `xfyqMap` 或 `xfyqNoXnxq` 的 `xkgl011011List` 里。`ms` 或 `sfxkcode` 是 `0` 的不显示 |
+| 一类课的教学班 | `/jwxtpt/v1/xsd/stuCourseCenterController/findKcInfoByflByRmdx` | `pageSize` 是 0 时返回全部。带上 `isFresh: "1"` 就是「刷新已选人数」 |
+| 要一起选的班 | `/jwxtpt/v1/xsd/stuCourseCenterController/findLlsjXkByRmdx` | 理论课带实验课、大班课带小班课 |
+| 学校的提示 | `/jwxtpt/v1/xsd/stuCourseCenterController/findZxKcByXxkc` | `returnMsg` 有内容时，官网会弹出来问要不要接着选 |
+| 课表 | `/jwxtpt/v1/xsd/stuCourseCenterController/getUserKb` | 用来判断时间冲突，判断是在页面上做的 |
+| 提交 | `/jwxtpt/v1/xsd/stuCourseCenterController/saveStuXkByRmdx` | 内容见 `CourseCenter.order` |
+| 选课结果 | `/jwxtpt/v1/xsd/stuCourseCenterController/findXkResList` | 已经选上的在 `kcCahe` 里（学校就是这么拼的） |
+
+`xkkzMap` 里用到的规则：
+
+| 字段 | 含义 |
+| --- | --- |
+| `xkcscode12` | `0` 是有名额就直接选上；否则是报志愿，结束后统一筛选 |
+| `xkcscode10` | `3` 是只能退课 |
+| `xkcscode23` | `0` 是要检查时间冲突 |
+
+教学班里用到的字段：
+
+| 字段 | 含义 |
+| --- | --- |
+| `id`、`jczy010id` | 教学班和课程的编号 |
+| `kcmc_name`、`ktmc_name`、`kth`、`skls_name` | 课程名、班名、班号、教师 |
+| `xxrs`、`xkrs` | 容量、已选人数，相减就是名额 |
+| `isyxqtkc`、`ctkc` | 这门课是不是已经选过、时间是不是冲突 |
+| `llsjbdh`、`cfbs` | 有内容就表示要和别的班一起选 |
+| `kbinfo` | 上课时间。每次课用 `~` 隔开，一次课里的各项用 `@` 隔开：周次、周次明细、星期和节次（`20304` 是星期二 3-4 节）、没有用到的一项、教室、开始时间、结束时间 |
+
+### 提交
+
+`errorCode` 是 `success` 就是选上了。没有等到回复时不能重发，要去选课结果里看。常见的错误码：
+
+| 代码 | 含义 | 程序的处理 |
+| --- | --- | --- |
+| `eywxt.save.xkrsDyPkrs.error`、`eywxt.save.stuLimit.error` | 人满了 | 接着等 |
+| `eywxt.query.xkCacheCreate.error`、`eywxt.save.xkCache.error` | 选课数据还在准备 | 过几秒再试 |
+| `eywxt.save.kbCt.error` | 时间冲突 | 停下来通知本人 |
+| `eywxt.save.msLimit.error` | 门数超过要求 | 停下来通知本人 |
+| `eywxt.query.stuExists.error` | 已经选过 | 去选课结果里核对 |
+
+错误码有几十种，完整的含义在 [jw.py](../src/ruc_score/client/jw.py) 的 `_MESSAGES` 里。没见过的按学校返回的文字判断，还是认不出来的，试 3 次就停。
 
 ## 绩点换算
 

@@ -11,13 +11,15 @@ from __future__ import annotations
 
 import mimetypes
 import secrets
+from dataclasses import asdict
 from typing import Any
 from urllib.parse import urlsplit
 
 from flask import Flask, Response, jsonify, request
 
-from ruc_score.errors import AccountMismatch, RucScoreError
+from ruc_score.errors import AccountMismatch, ConfigError, RucScoreError
 from ruc_score.export import to_csv, to_json
+from ruc_score.web import view
 from ruc_score.web.panel import Panel, wait_a_moment
 
 LOCAL_HOSTS = {"localhost", "127.0.0.1", "::1"}
@@ -126,6 +128,54 @@ def create_app(panel: Panel) -> Flask:
         response = Response(body, mimetype="text/csv" if kind == "csv" else "application/json")
         response.headers["Content-Disposition"] = f"attachment; filename=ruc-score.{kind}"
         return response
+
+    # ---- 选课 ----
+
+    @app.get("/api/courses/rounds")
+    def rounds() -> Response:
+        return jsonify([asdict(found) for found in panel.picker.rounds()])
+
+    @app.get("/api/courses/categories")
+    def categories() -> Response:
+        found = panel.picker.categories(request.args.get("round", ""))
+        return jsonify([{"key": category.key, "name": category.name} for category in found])
+
+    @app.get("/api/courses/sections")
+    def sections() -> Response:
+        place = (request.args.get("round", ""), request.args.get("category", ""))
+        return jsonify([view.section(found) for found in panel.picker.sections(*place)])
+
+    @app.post("/api/picks")
+    def add_pick() -> Response:
+        body = _body()
+        round, category, section = (str(body.get(k)) for k in ("round", "category", "section"))
+        questions = panel.picker.add(round, category, section, body.get("agreed") or ())
+        return jsonify(questions=[asdict(question) for question in questions])
+
+    @app.delete("/api/picks")
+    def remove_pick() -> Response:
+        panel.picker.remove(str(_body().get("id")))
+        return jsonify(ok=True)
+
+    @app.post("/api/picks/again")
+    def wait_again() -> Response:
+        panel.picker.again(str(_body().get("id")))
+        return jsonify(ok=True)
+
+    @app.post("/api/picks/now")
+    def look_now() -> Response:
+        panel.picker.hurry()
+        return jsonify(ok=True)
+
+    @app.put("/api/picks")
+    def change_picks() -> Response:
+        body = _body()
+        interval, limit = body.get("interval"), body.get("limit")
+        if any(not isinstance(number, int | None) for number in (interval, limit)):
+            raise ConfigError("秒数和门数都要填整数")
+        on = bool(body["on"]) if "on" in body else None
+        panel.picker.change(on=on, interval=interval, limit=limit)
+        return jsonify(ok=True)
 
     # ---- 登录 ----
 

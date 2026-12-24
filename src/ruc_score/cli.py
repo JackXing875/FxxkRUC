@@ -22,12 +22,12 @@ from rich.table import Table
 
 from ruc_score import __version__, autostart, messages
 from ruc_score.client import Session
-from ruc_score.config import CHINA, Config, default_home, load_config
+from ruc_score.config import Config, default_home, load_config
 from ruc_score.errors import ConfigError, LoginRequired, RucScoreError
 from ruc_score.export import to_csv, to_json
 from ruc_score.grading import format_point, letter, summarize
 from ruc_score.login import LoginService, PendingWeChat
-from ruc_score.models import Course, Snapshot
+from ruc_score.models import CHINA, Course, Snapshot
 from ruc_score.monitor import Monitor, Result, Status
 from ruc_score.notify import CHANNELS, Notifier
 from ruc_score.storage import State, Vault, export_session, generate_key, private_dir

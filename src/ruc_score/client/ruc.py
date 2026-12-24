@@ -6,10 +6,11 @@ import logging
 import time
 from collections.abc import Callable
 from dataclasses import asdict, dataclass, field
-from typing import Any
+from typing import Any, TypeVar
 
 from ruc_score.client import jw as api
 from ruc_score.client.cas import CAS_URL, JW_URL, CasClient
+from ruc_score.client.courses import CourseCenter
 from ruc_score.client.http import Http
 from ruc_score.client.jw import JwClient
 from ruc_score.errors import ApiError, LoginRequired, NetworkError, SessionExpired
@@ -24,6 +25,7 @@ from ruc_score.models import (
 )
 
 log = logging.getLogger(__name__)
+T = TypeVar("T")
 
 RENEW_AFTER = 300
 """token 使用超过这么多秒就顺手续期。"""
@@ -92,6 +94,7 @@ class RucClient:
         self.jw = JwClient(
             self.http, self.session.token, jw_url=jw_url, paths=paths, role=self.session.role
         )
+        self.courses = CourseCenter(self.jw)
         self.items = dict(items or {})
         """分项成绩的编号与名称。"""
         self._clock = clock
@@ -106,13 +109,28 @@ class RucClient:
         self.session.login_at = self.session.renewed_at = now
         self._identify()
 
-    def ensure(self) -> None:
+    def signed_in(self, job: Callable[[], T], *, probe: bool = True) -> T:
+        """登录好了再做一件事。做到一半 token 过期的话，重新登录，从头再做一遍。
+
+        ``probe=False`` 时不先验证 token，省一次请求，适合隔几十秒就做一次的事。
+        """
+        for final in (False, True):
+            self.ensure(probe=probe)
+            try:
+                return job()
+            except SessionExpired:
+                if final:
+                    raise LoginRequired("登录后仍然无法查询，请重新登录") from None
+                self.jw.token = ""
+        raise AssertionError("unreachable")
+
+    def ensure(self, *, probe: bool = True) -> None:
         """保证接下来的查询处于登录状态；需要本人介入时抛 :class:`LoginRequired`。"""
         if not self.jw.token and not self.session.cookies:
             raise LoginRequired("还没有登录")
         if self.jw.token:
             try:
-                self._keep_alive()
+                self._keep_alive(probe)
                 return
             except SessionExpired:
                 log.info("教务 token 已过期，尝试静默登录")
@@ -128,9 +146,10 @@ class RucClient:
         self.session.token_expires_at = self.jw.token_expires_at
         return self.session
 
-    def _keep_alive(self) -> None:
+    def _keep_alive(self, probe: bool) -> None:
         if self._clock() - self.session.renewed_at < RENEW_AFTER:
-            self.jw.whoami()
+            if probe:
+                self.jw.whoami()
             return
         try:
             self.jw.renew()

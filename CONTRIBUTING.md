@@ -22,7 +22,7 @@ pip install --editable . --group dev
 开发时不需要学校的账号：
 
 - `ruc-score web --demo` 用虚构的数据打开面板，`ruc-score app --demo` 打开桌面版。
-- 测试访问的是 [tests/fake_ruc.py](tests/fake_ruc.py)，一个假的学校服务器，登录和查询的行为照着真的写。
+- 测试访问的是 [tests/fake_ruc.py](tests/fake_ruc.py)，一个假的学校服务器，登录、查询和选课的行为照着真的写。
 
 ## 提交之前
 
@@ -39,12 +39,13 @@ mypy
 
 | 位置 | 内容 |
 | --- | --- |
-| `src/ruc_score/client/` | 登录和查询，和学校的网站打交道只在这里 |
+| `src/ruc_score/client/` | 登录、查询和选课，和学校的网站打交道只在这里 |
 | `src/ruc_score/models.py`、`grading.py` | 把学校返回的数据整理成课程、学期；绩点换算 |
 | `src/ruc_score/diff.py` | 比较两次成绩，得出变动 |
 | `src/ruc_score/monitor.py` | 什么时候查、失败了怎么办、登录过期怎么恢复 |
+| `src/ruc_score/picker.py`、`picks.py` | 自动选课：什么时候看名额、什么情况下提交；想选的班的清单 |
 | `src/ruc_score/notify/`、`messages.py` | 通知渠道；通知的内容 |
-| `src/ruc_score/storage.py` | 加密的状态文件 |
+| `src/ruc_score/storage.py` | 加密的文件 |
 | `src/ruc_score/web/` | 面板。`static/` 里的文件由浏览器直接加载，没有构建步骤 |
 | `src/ruc_score/desktop/` | 桌面版的窗口和任务栏图标。窗口里显示的就是面板，所以界面只写一份 |
 | `packaging/` | 把桌面版打包成 Windows 安装程序 |
@@ -74,9 +75,10 @@ python packaging/smoke.py
 ## 几条原则
 
 - **不绕过验证码**。登录这一步必须由本人完成。
+- **只选本人加进清单的班，从不退课**。拿不准的时候（时间冲突、学校有提示、看不懂返回的数据）不提交，说清楚原因，由本人决定。
 - **密码只在本人勾选之后才保存**。只放在加密的状态文件里，不进日志、不随会话导出、不经面板的接口返回，也不在本人不知情时用它提交登录。
 - **日志和报错里不能出现成绩、学号、token 和通知渠道的密钥**。公开仓库的 Actions 日志谁都能看。
-- **不给学校的服务器添麻烦**。不要缩短最小间隔，出错时要拉长间隔。
+- **不给学校的服务器添麻烦**。不要缩短查分和看名额的最小间隔，出错时要拉长间隔。
 - **测试和截图里的数据必须是虚构的**。
 
 ## 发布新版本

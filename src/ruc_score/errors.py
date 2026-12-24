@@ -49,6 +49,8 @@ class ApiError(RucScoreError):
     def __init__(self, code: str, message: str) -> None:
         super().__init__(f"教务系统返回错误：{message}（{code}）")
         self.code = code
+        self.reason = message
+        """学校的原话，不带错误码。"""
 
 
 class SessionExpired(ApiError):
@@ -57,6 +59,10 @@ class SessionExpired(ApiError):
 
 class SessionConflict(ApiError):
     """同一账号正在别处使用。此时应当让路，而不是抢着登录把本人挤下线。"""
+
+
+class EnrollError(RucScoreError):
+    """这样选不了课，例如这一轮要先报志愿。消息里写明该怎么办。"""
 
 
 class NotifyError(RucScoreError):

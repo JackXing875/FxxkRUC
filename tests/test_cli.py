@@ -2,11 +2,13 @@ from __future__ import annotations
 
 import csv
 import json
+import re
 from pathlib import Path
 
 import pytest
 
 from conftest import KEY, Clock, Inbox, sign_in
+from fake_center import section
 from fake_ruc import FakeRuc, course, summary
 from ruc_score import cli, web
 from ruc_score.config import Config, MonitorConfig
@@ -155,7 +157,7 @@ def test_autostart_reports_whether_the_panel_is_up(run, monkeypatch, started: bo
 
 def test_doctor_before_login(run) -> None:
     code, output = run("doctor")
-    assert (code, output.count("待办"), output.count("失败")) == (0, 2, 0)
+    assert (code, output.count("待办"), output.count("失败")) == (0, 3, 0)
 
 
 def test_doctor_in_the_cloud(run, signed_in: LoginService, ruc: FakeRuc, monkeypatch) -> None:
@@ -173,6 +175,25 @@ def test_doctor(run, signed_in: LoginService, ruc: FakeRuc) -> None:
     ruc.expire_everything()
     code, output = run("doctor")
     assert (code, output.count("失败")) == (1, 1)
+
+
+def test_doctor_reads_everything_selection_needs(
+    run, signed_in: LoginService, ruc: FakeRuc
+) -> None:
+    def about_selection() -> str:
+        return re.search(r"(\w+ 选课：.+)", run("doctor")[1])[1]
+
+    ruc.center.rows["15"] = [section("史学概论"), section("目录学")]
+    assert about_selection() == "正常 选课：先到先得，2 类课，通识课有 2 个班"
+    read = [call.rpartition("/")[2] for call in ruc.calls]
+    assert {"getUserKb", "findXkResList", "findZxKcByXxkc"} <= {*read}
+    assert ruc.center.orders == []
+    ruc.center.menu = {}
+    assert about_selection().startswith("失败 选课：看不懂学校返回的课程类别")
+    ruc.center.kinds = []
+    assert about_selection().startswith("正常 选课：这一轮没有常规选课")
+    ruc.center.listed = False
+    assert about_selection() == "正常 选课：现在没有能进入的选课"
 
 
 def test_bad_config_is_a_readable_error(run, monkeypatch) -> None:

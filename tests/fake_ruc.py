@@ -19,6 +19,7 @@ import segno
 from flask import Flask, Response, jsonify, redirect, request
 from werkzeug.serving import WSGIRequestHandler, make_server
 
+from fake_center import FakeCenter, Refused
 from ruc_score.client.jw import PATHS
 
 EXPIRED = "security.httpstatu.401.1006"
@@ -77,6 +78,7 @@ class FakeRuc:
     bodies: dict[str, Any] = field(default_factory=dict)
     logins: list[dict[str, str]] = field(default_factory=list)
     base: str = ""
+    center: FakeCenter = field(default_factory=FakeCenter)
 
     # ---- 测试用的"上帝之手" ----
 
@@ -297,7 +299,15 @@ class FakeRuc:
             moved = {url.rpartition("/")[2]: api for api, url in self.relocated.items()}
             if name in moved:
                 name = PATHS[moved[name]].rpartition("/")[2]
-            return ok(answers[name]())
+            if name in answers:
+                return ok(answers[name]())
+            try:
+                return ok(self.center.answer(name, body, request.headers["TOKEN"]))
+            except ConnectionError:
+                return Response("bad gateway", status=502)
+            except Refused as no:
+                data = {"errorCode": no.code, "errorMessage": no.message or no.code}
+                return jsonify(**data, errorMessageParam=no.params, data=None)
 
 
 class QuietHandler(WSGIRequestHandler):

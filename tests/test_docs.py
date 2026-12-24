@@ -135,5 +135,5 @@ def test_only_fictional_data_is_committed() -> None:
         encoding="utf-8",
         check=False,
     )
-    private = {"state.enc", "key", "config.toml", "web-token"}
+    private = {"state.enc", "picks.enc", "key", "config.toml", "web-token"}
     assert [f for f in done.stdout.splitlines() if Path(f).name in private] == []

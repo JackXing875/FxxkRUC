@@ -1,11 +1,12 @@
 import { api, h, slot, tell, toast, when } from './dom.js';
 import { openLogin } from './login.js';
 import overview, { announcement, unseen } from './views/overview.js';
+import picks from './views/picks.js';
 import settings from './views/settings.js';
 import simulator from './views/simulator.js';
 import transcript from './views/transcript.js';
 
-const VIEWS = { '': overview, transcript, simulator, settings };
+const VIEWS = { '': overview, transcript, simulator, picks, settings };
 const main = document.getElementById('view');
 const corner = document.getElementById('account');
 const account = slot(corner);
@@ -51,6 +52,7 @@ const actions = {
 
 async function refresh() {
   clearTimeout(timer);
+  const before = state;
   try {
     state = await api('state');
     loadedAt = Date.now() / 1000;
@@ -60,11 +62,17 @@ async function refresh() {
     tell(offline, `${error.message}。${state ? `下面还是 ${when(loadedAt)} 的内容。` : ''}`);
     offline.hidden = false;
   }
-  const quiet = document.hidden || !state;
-  schedule(quiet ? 30000 : state.monitor.activity === 'idle' ? 10000 : 1200);
+  schedule(pace());
   if (!offline.hidden) return;
   announce();
+  report(before?.picks.targets ?? []);
   draw();
+}
+
+function pace() {
+  if (document.hidden || !state) return 30000;
+  if (state.monitor.activity !== 'idle') return 1200;
+  return view === picks ? 3000 : 10000;
 }
 
 function schedule(delay) {
@@ -79,6 +87,14 @@ function announce() {
   checkedBefore = undefined;
   if (status === 'unchanged') toast(unseen(state.history).length ? '没有别的新成绩' : '没有新成绩');
   else if (problem && !(status === 'login_required' && view === overview)) toast(problem, status === 'busy' ? '' : 'bad');
+}
+
+/** 等着的班有了结果，页面开着就说一声。 */
+function report(before) {
+  const waiting = new Set(before.filter((one) => one.status === 'waiting').map((one) => one.id));
+  for (const { id, name, status } of state.picks.targets) {
+    if (waiting.has(id) && status !== 'waiting') toast(`${status === 'selected' ? '选上了' : '不再等名额了'}：${name}`);
+  }
 }
 
 // ---- 页面 ----

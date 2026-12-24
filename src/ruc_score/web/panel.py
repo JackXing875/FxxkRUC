@@ -1,4 +1,4 @@
-"""面板的后台：监控线程，以及进行中的登录。"""
+"""面板的后台：查分和选课的线程，以及进行中的登录。"""
 
 from __future__ import annotations
 
@@ -14,6 +14,7 @@ from ruc_score.errors import ApiError, ConfigError, LoginFailed, NetworkError, N
 from ruc_score.login import PendingPassword, PendingWeChat
 from ruc_score.monitor import Monitor, Result
 from ruc_score.notify import Notifier
+from ruc_score.picker import Picker
 from ruc_score.web import view
 
 
@@ -37,6 +38,7 @@ class Panel:
         shell: Shell | None = None,
     ) -> None:
         self.monitor = monitor
+        self.picker = Picker(monitor)
         self.token = token
         self.demo = demo
         self.shell = shell
@@ -47,16 +49,20 @@ class Panel:
         self._pending: PendingWeChat | PendingPassword | None = None
         self._login = Lock()
         """学校的登录流程是有状态的，页面上的重复点击要排队。"""
-        self._thread = Thread(
-            target=monitor.watch, args=(self._changed,), name="monitor", daemon=True
-        )
+        self._threads = [
+            Thread(target=monitor.watch, args=(self._changed,), name="monitor", daemon=True),
+            Thread(target=self.picker.run, name="picker", daemon=True),
+        ]
 
     def start(self) -> None:
-        self._thread.start()
+        for thread in self._threads:
+            thread.start()
 
     def stop(self) -> None:
         self.monitor.stop()
-        self._thread.join(timeout=3)
+        self.picker.stop()
+        for thread in self._threads:
+            thread.join(timeout=3)
 
     def _changed(self, result: Result | None = None) -> None:
         if self.shell:
@@ -66,7 +72,7 @@ class Panel:
 
     def view(self) -> dict[str, Any]:
         startup = autostart.enabled() if self.shell else None
-        return view.build(self.monitor, demo=self.demo, autostart=startup)
+        return view.build(self.monitor, self.picker, demo=self.demo, autostart=startup)
 
     def mark_seen(self, until: float | None = None) -> None:
         """``until`` 是页面上最晚一条的时间，在它之后的还没显示出来，不算看过。"""
@@ -137,6 +143,7 @@ class Panel:
         self._pending = None
         self.monitor.cancel_prompt.set()
         self.monitor.check_soon()
+        self.picker.hurry()
         return {"done": True, "name": session.name}
 
     # ---- 设置 ----
@@ -174,7 +181,7 @@ class Panel:
             raise ConfigError("演示没有连学校，不用诊断")
         kind = "桌面版" if self.shell else "网页版"
         found = [{"level": "", "name": "版本", "detail": doctor.about(kind)}]
-        for name, outcome in doctor.run(self.monitor.config):
+        for name, outcome in doctor.run(self.monitor.config, self.monitor):
             found.append({"level": outcome.level, "name": name, "detail": outcome.detail})
         return found
 

@@ -6,16 +6,22 @@ from dataclasses import asdict, replace
 from typing import Any
 
 from ruc_score import __version__
+from ruc_score.client.courses import Section
 from ruc_score.diff import Change
+from ruc_score.errors import StateError
 from ruc_score.grading import SCALE, letter, summarize
 from ruc_score.models import Course, Snapshot, Term, in_order, short_name
 from ruc_score.monitor import Monitor, Status
+from ruc_score.picker import MIN_INTERVAL, Picker
+from ruc_score.picks import Picks, Target
 from ruc_score.storage import HistoryEntry, State
 
 HISTORY_SHOWN = 60
 
 
-def build(monitor: Monitor, *, demo: bool, autostart: bool | None = None) -> dict[str, Any]:
+def build(
+    monitor: Monitor, picker: Picker, *, demo: bool, autostart: bool | None = None
+) -> dict[str, Any]:
     """``autostart`` 是桌面版开机时会不会自动启动，网页版没有这一项。"""
     state = monitor.store.load()
     return {
@@ -27,6 +33,7 @@ def build(monitor: Monitor, *, demo: bool, autostart: bool | None = None) -> dic
         "monitor": _monitor(monitor, state),
         "grades": _grades(state.snapshot) if state.snapshot else None,
         "history": [_entry(entry, state) for entry in reversed(state.history[-HISTORY_SHOWN:])],
+        "picks": _picks(picker),
     }
 
 
@@ -64,6 +71,43 @@ def _monitor(monitor: Monitor, state: State) -> dict[str, Any]:
         "channels": len(monitor.notifier.channels),
         "undelivered": monitor.undelivered,
     }
+
+
+def _picks(picker: Picker) -> dict[str, Any]:
+    phase, problem = picker.phase, picker.problem
+    try:
+        picks = picker.store.load()
+    except StateError as exc:  # 清单坏了，成绩还是要能看
+        picks, phase = Picks(), "trouble"
+        problem = f"清单读不出来，删掉 {picker.store.path} 可以重新开始。原因是{exc}"
+    return {
+        "on": picks.on,
+        "interval": picks.interval,
+        "min_interval": MIN_INTERVAL,
+        "limit": picks.limit,
+        "phase": phase,
+        "problem": problem,
+        "looked_at": picker.looked_at,
+        "next_at": picker.next_at,
+        "targets": [_target(target) for target in picks.targets],
+        "events": [asdict(event) for event in reversed(picks.events)],
+    }
+
+
+def _target(target: Target) -> dict[str, Any]:
+    return {
+        **section(target.section),
+        "status": target.status,
+        "note": target.note,
+        "at": target.at,
+        "category": target.category.name,
+        "closes": target.round.closes,
+    }
+
+
+def section(found: Section) -> dict[str, Any]:
+    shown = {name: value for name, value in vars(found).items() if name != "row"}
+    return {**shown, "free": found.free}
 
 
 def _grades(snapshot: Snapshot) -> dict[str, Any]:

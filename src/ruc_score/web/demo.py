@@ -10,7 +10,9 @@ from dataclasses import replace
 from datetime import datetime, timedelta
 from pathlib import Path
 
-from ruc_score.client import RucClient, Session
+from ruc_score.client import CourseCenter, RucClient, Session
+from ruc_score.client.courses import Category, Door, Listing, Round, Section
+from ruc_score.client.jw import JwClient
 from ruc_score.config import Config, MonitorConfig
 from ruc_score.diff import Change, FieldChange
 from ruc_score.errors import LoginFailed
@@ -54,6 +56,24 @@ TRANSCRIPT = """
 学年论文 | 陆鸣 | 实践环节 | 2 | 93* | |
 """
 
+# 课程 | 班 | 教师 | 学分 | 时间 | 地点 | 容量 | 已选；后面的 +60 表示打开一分钟以后空出一个名额
+CLASSES = """
+# 专业选修课
+明清社会经济史 | 01班 | 江以南 | 2 | 星期一 7-8 节，1-16 周 | 教二2304 | 60 | 60
+敦煌文献导读 | 01班 | 沈怀瑾 | 2 | 星期二 3-4 节，1-16 周 | 教二2305 | 25 | 25+60
+数字人文方法 | 01班 | 顾之遥 | 2 | 星期三 5-6 节，1-16 周 | 立德楼0603 | 45 | 42
+文物鉴定与保护 | 01班 | 叶青 | 2 | 星期五 3-4 节，1-16 周 | 教三3101 | 30 | 30
+西方史学名著选读 | 01班 | 陆鸣 | 2 | 星期四 1-2 节，1-16 周 | 教二2110 | 40 | 40+90
+# 通识核心课
+电影中的历史 | 01班 | 温若水 | 2 | 星期三 11-13 节，1-12 周 | 明商0401 | 120 | 120+120
+科学史十五讲 | 01班 | 顾之遥 | 2 | 星期一 11-12 节，1-16 周 | 明商0402 | 150 | 150
+科学史十五讲 | 02班 | 周以宁 | 2 | 星期四 11-12 节，1-16 周 | 明商0402 | 150 | 138
+音乐与社会 | 01班 | 叶青 | 2 | 星期二 9-10 节，1-16 周 | 艺术楼0302 | 80 | 80
+# 公共体育：羽毛球
+羽毛球（中级） | 01班 | 秦朗 | 1 | 星期二 7-8 节，1-16 周 | 世纪馆 | 30 | 30
+羽毛球（中级） | 02班 | 秦朗 | 1 | 星期五 7-8 节，1-16 周 | 世纪馆 | 30 | 30+60
+"""
+
 NO_LOGIN = "演示里不用登录。想接着看，重新运行 ruc-score web --demo"
 
 
@@ -90,11 +110,12 @@ class DemoLogin(LoginService):
 class DemoClient(RucClient):
     def __init__(self, session: Session | None) -> None:
         super().__init__(session)
+        self.courses = DemoCenter(self.jw)
         self._released = 0
         self._checks = 0
 
-    def ensure(self) -> None:
-        time.sleep(0.8)  # 让界面上的"正在检查"看得见
+    def ensure(self, *, probe: bool = True) -> None:
+        time.sleep(0.8 if probe else 0.2)  # 让界面上的"正在检查"看得见
 
     def export(self) -> Session:
         return self.session
@@ -103,6 +124,70 @@ class DemoClient(RucClient):
         self._released += self._checks > 0  # 启动后的第一次检查没有新成绩
         self._checks += 1
         return _snapshot(self._released)
+
+
+class DemoCenter(CourseCenter):
+    """虚构的选课中心，行为和学校的一样：先看名额，有了再提交。"""
+
+    def __init__(self, jw: JwClient) -> None:
+        super().__init__(jw)
+        self._opened = 0.0
+        self._selected: set[str] = set()
+
+    def rounds(self) -> list[Round]:
+        semester, opens, closes = (
+            "2026-2027学年春季学期",
+            _days_ago(1, "14:00"),
+            _days_ago(-2, "17:00"),
+        )
+        return [Round("demo", "", "", "本科生选课", "先到先得", semester, opens, closes)]
+
+    def enter(self, round: Round) -> Door:
+        return Door(round, {})
+
+    def categories(self, round: Round) -> list[Category]:
+        return [Category(name, name) for name in _classes()]
+
+    def sections(self, door: Door, category: Category, *, fresh: bool = False) -> Listing:
+        self._opened = self._opened or time.time()
+        return Listing(door, category, tuple(map(self._section, _classes()[category.code])))
+
+    def _section(self, line: str) -> Section:
+        name, title, teacher, credit, when, place, capacity, count = line.split(" | ")
+        id, (taken, _, delay) = f"{name}/{title}", count.partition("+")
+        freed = bool(delay) and time.time() - self._opened >= int(delay)
+        return Section(
+            id=id,
+            course=name,
+            name=name,
+            title=title,
+            teacher=teacher,
+            credit=float(credit),
+            times=(when,),
+            place=place,
+            campus="中关村校区",
+            capacity=int(capacity),
+            taken=int(taken) - freed + (id in self._selected),
+            chosen=name in self._selected,
+            clashing=name == "西方史学名著选读",
+        )
+
+    def has(self, round: Round, section: Section) -> bool:
+        return section.id in self._selected
+
+    def clash(self, listing: Listing, section: Section) -> str:
+        return "学术英语写作" if section.clashing else ""
+
+    def remark(self, listing: Listing, section: Section) -> str:
+        return "建议先修过统计学基础" if section.name == "数字人文方法" else ""
+
+    def select(self, listing: Listing, section: Section) -> None:
+        self._selected |= {section.id, section.name}
+
+
+def _classes() -> dict[str, list[str]]:
+    groups = [group.splitlines() for group in CLASSES.strip().removeprefix("# ").split("\n# ")]
+    return {name: lines for name, *lines in groups}
 
 
 def _snapshot(released: int) -> Snapshot:

@@ -1,4 +1,4 @@
-/* 总览、成绩单、绩点模拟、设置，以及登录窗口 */
+/* 总览、成绩单、绩点模拟、选课、设置，以及登录窗口 */
 
 /* ---- 总览：最上面左边是现状和新成绩，右边是总绩点 ---- */
 
@@ -88,7 +88,7 @@ polyline.running { stroke: var(--mute); }
 /* ---- 成绩单 ---- */
 
 .tools { margin-bottom: 28px; }
-.tools input { width: 220px; }
+.tools [type='search'] { width: 220px; }
 .tools select { width: 150px; }
 .tools .button { margin-left: auto; }
 .sheet .heads { position: sticky; top: 0; z-index: 1; margin-left: 164px; padding-top: 10px; background: var(--paper); }
@@ -133,6 +133,32 @@ polyline.running { stroke: var(--mute); }
 .levels :checked + span { background: var(--accent); border-color: var(--accent); color: var(--paper); }
 .levels :focus-visible + span { position: relative; z-index: 1; outline: 2px solid var(--accent); outline-offset: 2px; }
 .levels small { display: none; }
+
+/* ---- 选课 ---- */
+
+.classes li { display: grid; grid-template-columns: minmax(0, 1fr) 232px 72px 60px; gap: 0 24px; padding: 14px 0; border-top: 1px solid var(--line); }
+.view-picks .page + div .classes li:first-child { padding-top: 0; border: 0; }
+.classes :is(p, small) { color: var(--ink-2); font-size: 14px; }
+.classes h3 span { margin-right: 10px; }
+.classes .badge + .badge { margin-left: 6px; }
+.classes :is(.blocked, .free, .selected) { color: var(--accent); }
+.classes .seats small { display: block; font-size: 13px; }
+.classes .act { display: flex; flex-direction: column; align-items: flex-end; gap: 4px; }
+.classes .quiet { color: var(--ink-2); font-size: 13px; }
+.classes button:not(.quiet) { min-height: 32px; padding: 3px 14px; }
+.options { justify-content: space-between; gap: 6px 24px; padding-top: 16px; border-top: 1px solid var(--line); }
+.options:empty { display: none; }
+.page + div:empty + .options { padding: 0; border: 0; }
+.options .fill { margin: 0; color: var(--ink-2); font-size: 14px; }
+.options .fill:first-of-type { margin-left: auto; }
+.page + div:empty + .options:empty + .finder { margin-top: 0; padding-top: 0; border: 0; }
+.finder .tools { margin-bottom: 14px; }
+.finder .tools select { width: auto; max-width: 100%; }
+.finder .hint { margin-bottom: 12px; }
+.check { display: flex; align-items: center; gap: 10px; font-size: 14px; }
+.finder .tools button { margin-left: auto; }
+.view-picks .log li p { grid-column: 2 / 4; }
+.view-picks .log b { margin-right: 10px; }
 
 /* ---- 设置 ---- */
 
@@ -192,8 +218,11 @@ details > :not(summary) { margin: 0 16px 16px; }
 
 /* ---- 登录 ---- */
 
-.login { width: min(400px, 100vw - 32px); padding: 24px 28px 28px; background: var(--paper); border: 1px solid var(--line-2); border-radius: 6px; color: var(--ink); }
-.login::backdrop { background: rgb(40 39 34 / 45%); }
+.login, .ask { width: min(400px, 100vw - 32px); padding: 24px 28px 28px; background: var(--paper); border: 1px solid var(--line-2); border-radius: 6px; color: var(--ink); }
+:is(.login, .ask)::backdrop { background: rgb(40 39 34 / 45%); }
+.ask h2 { font-size: 18px; }
+.ask p { margin-top: 10px; font-size: 14px; }
+.ask .row { margin-top: 20px; }
 .login header { display: flex; align-items: baseline; justify-content: space-between; gap: 16px; margin-bottom: 10px; }
 .login h2 { font-size: 18px; }
 .login .choice { margin-bottom: 20px; border-bottom: 1px solid var(--line); }
@@ -259,7 +288,7 @@ body:has(.gate) .bar nav { display: none; }
   .legend { order: 3; flex-basis: 100%; }
 
   /* 搜索和导出一行，两个下拉一行 */
-  .tools input { flex: 1 1 55%; min-width: 0; }
+  .tools [type='search'] { flex: 1 1 55%; min-width: 0; }
   .tools select { order: 1; flex: 1 1 40%; }
   .sheet .heads { display: none; }
   .sheet .group { gap: 0; }
@@ -276,6 +305,17 @@ body:has(.gate) .bar nav { display: none; }
   .levels small { display: block; color: var(--ink-2); font-size: 12.5px; line-height: 1.4; }
   .levels :checked + span small { color: inherit; }
 
+  /* 名字和名额在上，时间和按钮在下 */
+  .classes li { grid-template-columns: minmax(0, 1fr) auto; gap: 4px 16px; }
+  .classes .time { order: 1; }
+  .classes .seats { text-align: right; }
+  .classes .act { flex-direction: row; order: 1; justify-content: flex-end; align-items: flex-end; gap: 20px; }
+  .options { flex-direction: column; align-items: stretch; gap: 0; }
+  .options .fill:first-of-type { margin: 6px 0 0; }
+  .finder .tools select { flex: 1 1 100%; }
+  .finder .tools [type='search'] { flex-basis: 100%; }
+  .view-picks .log li p { grid-column: 1 / 3; }
+
   .view-settings .group { margin-top: 28px; padding-top: 24px; }
   .samples { grid-template-columns: minmax(0, 1fr); }
   .directory dt { width: 100%; }
@@ -285,6 +325,11 @@ body:has(.gate) .bar nav { display: none; }
   .fill input { width: 68px; }
   .fill select { width: 112px; }
   .save .hint { flex-basis: 100%; margin: 0; }
+}
+
+/* 手指能点到的范围比字大，挨着的两个要隔开 */
+@media (min-width: 721px) and (pointer: coarse) {
+  .classes .act { gap: 24px; }
 }
 
 /* 高对比度主题会去掉底色，选中的要用系统的高亮色 */

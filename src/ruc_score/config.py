@@ -10,7 +10,7 @@ import difflib
 import os
 from collections.abc import Mapping
 from dataclasses import dataclass, field, fields
-from datetime import datetime, timedelta, timezone
+from datetime import datetime
 from pathlib import Path
 from typing import Any
 
@@ -19,9 +19,9 @@ from tomlkit.exceptions import TOMLKitError
 
 from ruc_score.client.cas import CAS_URL, JW_URL
 from ruc_score.errors import ConfigError
+from ruc_score.models import CHINA
 from ruc_score.storage import StateStore, file_lock, generate_key, private_dir, write_private
 
-CHINA = timezone(timedelta(hours=8))
 MIN_INTERVAL = 3
 DETAILS = ("full", "course", "minimal")
 
@@ -60,17 +60,13 @@ class MonitorConfig:
             raise ConfigError(
                 f"monitor.interval_minutes 不能小于 {MIN_INTERVAL}，请对学校的服务器友善一点"
             )
-        self.window = _parse_window(self.active_hours)
+        self.window = parse_window(self.active_hours)
 
     def is_active(self, at: float) -> bool:
         return self.seconds_until_active(at) == 0
 
     def seconds_until_active(self, at: float) -> float:
-        start, end = self.window
-        now = datetime.fromtimestamp(at, CHINA)
-        minute = now.hour * 60 + now.minute + now.second / 60
-        inside = start <= minute < end if start < end else minute >= start or minute < end
-        return 0 if inside else ((start - minute) % 1440) * 60
+        return seconds_until(self.window, at)
 
 
 @dataclass
@@ -249,7 +245,16 @@ def _channels_from_env(env: Mapping[str, str]) -> list[dict[str, Any]]:
     return list(found.values())
 
 
-def _parse_window(text: str) -> tuple[int, int]:
+def seconds_until(window: tuple[int, int], at: float) -> float:
+    """离每天的这个时段还有多少秒，已经在里面就是 0。时段的写法是从零点起的分钟数。"""
+    start, end = window
+    now = datetime.fromtimestamp(at, CHINA)
+    minute = now.hour * 60 + now.minute + now.second / 60
+    inside = start <= minute < end if start < end else minute >= start or minute < end
+    return 0 if inside else ((start - minute) % 1440) * 60
+
+
+def parse_window(text: str) -> tuple[int, int]:
     try:
         start, end = (_minutes(part) for part in text.split("-"))
     except ValueError:

@@ -21,7 +21,7 @@ from collections.abc import Iterator
 from dataclasses import asdict, dataclass, field
 from pathlib import Path
 from threading import RLock
-from typing import Any
+from typing import Any, Generic, Protocol, TypeVar
 
 from cryptography.fernet import Fernet, InvalidToken
 
@@ -162,31 +162,45 @@ class State:
         )
 
 
-class StateStore:
-    def __init__(self, path: Path, key: str) -> None:
+class Storable(Protocol):
+    def to_dict(self) -> dict[str, Any]: ...
+
+    @classmethod
+    def from_dict(cls, data: dict[str, Any]) -> Any: ...
+
+
+T = TypeVar("T", bound=Storable)
+
+
+class SealedStore(Generic[T]):
+    """一个加密的文件。还没有这个文件时，读出来的是空的。"""
+
+    def __init__(self, path: Path, key: str, kind: type[T]) -> None:
         self.path = path
         self.vault = Vault(key)
+        self._kind = kind
         self._threads = RLock()
         self._locked = False
 
-    def load(self) -> State:
+    def load(self) -> T:
         with self._exclusive():
             try:
                 blob = self.path.read_bytes()
             except FileNotFoundError:
-                return State()
+                return self._kind()
             try:
-                return State.from_dict(json.loads(self.vault.open(blob)))
+                loaded: T = self._kind.from_dict(json.loads(self.vault.open(blob)))
+                return loaded
             except (KeyError, TypeError, ValueError) as exc:
-                raise StateError(f"状态文件内容无法识别：{exc!r}") from exc
+                raise StateError(f"{self.path.name} 的内容无法识别：{exc!r}") from exc
 
-    def save(self, state: State) -> None:
-        data = json.dumps(state.to_dict(), ensure_ascii=False, separators=(",", ":"))
+    def save(self, content: T) -> None:
+        data = json.dumps(content.to_dict(), ensure_ascii=False, separators=(",", ":"))
         with self._exclusive():
             write_private(self.path, self.vault.seal(data.encode()))
 
     @contextlib.contextmanager
-    def update(self) -> Iterator[State]:
+    def update(self) -> Iterator[T]:
         """在锁内完成"读-改-写"。后台监控和网页操作会并发修改状态。"""
         with self._exclusive():
             state = self.load()
@@ -195,7 +209,7 @@ class StateStore:
 
     @contextlib.contextmanager
     def _exclusive(self) -> Iterator[None]:
-        """同一时刻只有一个线程、一个进程能碰状态文件。
+        """同一时刻只有一个线程、一个进程能碰这个文件。
 
         面板在后台运行时，本人还可能在终端里登录或查分，两边改的是同一个文件。
         """
@@ -209,6 +223,11 @@ class StateStore:
                     yield
                 finally:
                     self._locked = False
+
+
+class StateStore(SealedStore[State]):
+    def __init__(self, path: Path, key: str) -> None:
+        super().__init__(path, key, State)
 
 
 @contextlib.contextmanager

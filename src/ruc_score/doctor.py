@@ -9,15 +9,15 @@ from __future__ import annotations
 import platform
 from collections.abc import Callable, Iterator
 from concurrent.futures import ThreadPoolExecutor
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from typing import Literal
 
 from ruc_score import __version__
-from ruc_score.client import RucClient
+from ruc_score.client import CourseCenter, RucClient
 from ruc_score.client.jw import PATHS
 from ruc_score.config import Config
-from ruc_score.errors import RucScoreError
-from ruc_score.login import LoginService
+from ruc_score.errors import EnrollError, RucScoreError
+from ruc_score.monitor import Monitor
 from ruc_score.notify import Notifier
 
 
@@ -38,20 +38,37 @@ def about(kind: str) -> str:
     return f"RUC-Score {__version__} {kind}，Python {platform.python_version()}，{system}"
 
 
-def run(config: Config) -> Iterator[tuple[str, Outcome]]:
-    """按固定顺序给出结果。网络检查互不依赖，同时进行。"""
+def run(config: Config, monitor: Monitor | None = None) -> Iterator[tuple[str, Outcome]]:
+    """按固定顺序给出结果。网络检查互不依赖，同时进行。
+
+    ``monitor`` 是正在运行的那个，要用登录态时向它借，免得和查分、选课抢着用。
+    """
     yield "状态文件", _attempt(_state, config)  # 最先执行：首次运行时会在这里生成密钥
     checks: list[tuple[str, Callable[[Config], str]]] = [
         ("通知配置", _channels),
         ("统一身份认证登录页", _login_page),
         ("微信登录二维码", _wechat),
         ("教务系统接口地址", _api_paths),
-        ("登录状态", _session),
     ]
-    with ThreadPoolExecutor(max_workers=len(checks)) as pool:
+    with ThreadPoolExecutor(max_workers=len(checks) + 1) as pool:
+        account = pool.submit(_account, config, monitor)
         pending = [(name, pool.submit(_attempt, check, config)) for name, check in checks]
         for name, future in pending:
             yield name, future.result()
+        yield from account.result()
+
+
+def _account(config: Config, monitor: Monitor | None) -> list[tuple[str, Outcome]]:
+    """要登录才能检查的，一项一项来。"""
+
+    def lender(config: Config) -> Monitor:
+        return monitor or Monitor(replace(config, notify=[]))
+
+    session = _attempt(lambda config: _session(lender(config)), config)
+    courses = Outcome("登录之后才能检查", "todo")
+    if session.level == "ok":
+        courses = _attempt(lambda config: _selection(lender(config)), config)
+    return [("登录状态", session), ("选课", courses)]
 
 
 def _attempt(check: Callable[[Config], str], config: Config) -> Outcome:
@@ -102,15 +119,40 @@ def _api_paths(config: Config) -> str:
     return f"{len(PATHS)} 个接口全部一致"
 
 
-def _session(config: Config) -> str:
-    service = LoginService(config, config.store())
-    service.adopt_exported()
-    state = service.store.load()
-    if state.session is None:
+def _session(monitor: Monitor) -> str:
+    monitor.login.adopt_exported()
+    if monitor.store.load().session is None:
         raise _Todo("还没有登录")
-    client = service.client(state)
-    client.ensure()
-    with service.store.update() as latest:
-        if latest.session and latest.session.login_at == state.session.login_at:
-            latest.session = client.export()
+    with monitor.borrow() as client:
+        client.ensure()
     return "有效"
+
+
+def _selection(monitor: Monitor) -> str:
+    with monitor.borrow() as client:
+        return client.signed_in(lambda: _read_everything(client.courses), probe=False)
+
+
+def _read_everything(courses: CourseCenter) -> str:
+    """自动选课要读的数据都读一遍，看看认不认得。只读，不提交。"""
+    open_now = [round for round in courses.rounds() if round.enterable]
+    if not open_now:
+        return "现在没有能进入的选课"
+    round = open_now[0]
+    try:
+        door = courses.enter(round)
+        categories = courses.categories(round)
+        for category in categories:
+            listing = courses.sections(door, category)
+            if listing.sections:
+                break
+        else:
+            return f"能进入，{len(categories)} 类课里都没有班"
+        section = listing.sections[0]
+        courses.has(round, section)
+        courses.clash(listing, section)
+        courses.remark(listing, section)
+    except EnrollError as exc:
+        return str(exc)
+    kind = "先到先得" if door.immediate else "要先报志愿"
+    return f"{kind}，{len(categories)} 类课，{category.name}有 {len(listing.sections)} 个班"

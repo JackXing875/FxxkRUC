@@ -2,10 +2,11 @@
 
 from __future__ import annotations
 
+import contextlib
 import logging
 import random
 import time
-from collections.abc import Callable, Mapping
+from collections.abc import Callable, Iterator, Mapping
 from dataclasses import dataclass, field
 from enum import Enum
 from threading import Event, Lock
@@ -23,7 +24,6 @@ from ruc_score.errors import (
     NetworkError,
     RucScoreError,
     SessionConflict,
-    SessionExpired,
 )
 from ruc_score.login import LoginService, PendingWeChat
 from ruc_score.models import MAIN_PROGRAM, Snapshot
@@ -36,6 +36,8 @@ YIELD_SECONDS = 30 * 60
 """发现本人正在使用教务系统时，让路多久。"""
 KEEP_ALIVE_SECONDS = 20 * 60
 """非查分时段多久续期一次。"""
+BORROW_SECONDS = 30
+"""登录态正在用着的时候，最多等多久。"""
 STUMBLES_ALLOWED = 4
 """程序自身连续出错这么多次（约七分钟）之后，通知本人。"""
 OUTAGE_FAILURES = 6
@@ -127,6 +129,44 @@ class Monitor:
         self.last_result = result = self._keep_alive()
         return result
 
+    @contextlib.contextmanager
+    def borrow(self) -> Iterator[RucClient]:
+        """借用登录态做查分以外的事，例如选课。
+
+        token 一续期，旧的就可能作废，所以大家轮流用同一份，不能各拿各的。
+        """
+        if not self._running.acquire(timeout=BORROW_SECONDS):
+            waiting = self.activity == "awaiting_login"
+            raise NetworkError("正在等你确认登录" if waiting else "正在查分，过一会儿再试")
+        try:
+            state = self.store.load()
+            with self._client(state) as client:
+                yield client
+            if state.busy_until:
+                with self.store.update() as latest:
+                    latest.busy_until = 0.0
+        except LoginRequired:
+            self._hurry.set()  # 由查分的那边推送登录链接
+            raise
+        except SessionConflict:
+            with self.store.update() as latest:
+                _make_way(latest, self._clock())
+            raise
+        finally:
+            self._running.release()
+
+    @contextlib.contextmanager
+    def _client(self, state: State) -> Iterator[RucClient]:
+        """用保存的登录态访问教务系统，离开时把续期过的存回去，中途出错也要存。"""
+        before = state.session.to_dict() if state.session else None
+        client = self.login.client(state)
+        try:
+            yield client
+        finally:
+            if client.jw.token and client.export().to_dict() != before:
+                with self.store.update() as latest:
+                    self._save_session(latest, state, client)
+
     def _check(self, prompt: bool, force: bool) -> Result:
         with self._running:
             self.cancel_prompt.clear()
@@ -144,22 +184,19 @@ class Monitor:
 
     def _keep_alive(self) -> Result:
         with self._running:
-            state = self.store.load()
-            client = self.login.client(state)
             try:
-                client.ensure()
+                with self._client(self.store.load()) as client:
+                    client.ensure()
             except LoginRequired as exc:
                 return Result(Status.LOGIN_REQUIRED, str(exc))
             except (ApiError, LoginFailed, NetworkError) as exc:
                 return Result(Status.UNREACHABLE, str(exc))
-            with self.store.update() as latest:
-                self._save_session(latest, state, client)
             return Result(Status.IDLE, "不在查分时段，已维持登录")
 
     def _attempt(self, state: State) -> Result:
-        client = self.login.client(state)
         try:
-            snapshot = self._fetch(client, state)
+            with self._client(state) as client:
+                snapshot = self._fetch(client, state)
         except LoginRequired as exc:
             return self._failed(Status.LOGIN_REQUIRED, str(exc) + self._lasted(state))
         except SessionConflict:
@@ -175,23 +212,16 @@ class Monitor:
 
     def _fetch(self, client: RucClient, state: State) -> Snapshot:
         options = self.config.monitor
-        for final in (False, True):
-            client.ensure()
-            try:
-                snapshot = client.fetch(
-                    rank=options.ranking,
-                    minor=options.include_minor,
-                    graduate=options.include_graduate,
-                )
-            except SessionExpired:
-                if final:
-                    raise LoginRequired("登录后仍然无法查询，请重新登录") from None
-                client.jw.token = ""
-                continue
-            if state.snapshot and _suddenly_empty(state.snapshot, snapshot):
-                raise NetworkError("成绩列表意外为空，忽略这次结果")
-            return snapshot
-        raise AssertionError("unreachable")
+        snapshot = client.signed_in(
+            lambda: client.fetch(
+                rank=options.ranking,
+                minor=options.include_minor,
+                graduate=options.include_graduate,
+            )
+        )
+        if state.snapshot and _suddenly_empty(state.snapshot, snapshot):
+            raise NetworkError("成绩列表意外为空，忽略这次结果")
+        return snapshot
 
     def _accept(self, used: State, client: RucClient, snapshot: Snapshot) -> Result:
         changed_hands = Result(Status.IDLE, "检查期间换了账号，这次结果作废")
@@ -207,14 +237,13 @@ class Monitor:
             kept, changes, missing = compare(previous, snapshot, state.missing)
             unsent = self._announce(changes, state.unsent, previous, kept)
         nudged = kept.evaluation_pending and (
-            state.evaluation_notified or self._tell(messages.evaluation_pending())
+            state.evaluation_notified or self.tell(messages.evaluation_pending())
         )
 
         now = self._clock()
         with self.store.update() as latest:
             if latest.owner != used.owner:
                 return changed_hands
-            self._save_session(latest, used, client)
             latest.snapshot = kept
             latest.missing = missing
             latest.paths = {k: v for k, v in client.jw.paths.items() if v != PATHS.get(k)}
@@ -243,9 +272,7 @@ class Monitor:
             state.last_check_at = now
             state.last_error = message
             if status is Status.BUSY:
-                state.busy_until = now + YIELD_SECONDS
-                if state.session:
-                    state.session.token = ""  # 旧 token 已被顶掉，下次直接静默登录
+                _make_way(state, now)
             elif status is Status.UNREACHABLE:
                 state.failures += 1
                 down_for = now - (state.last_success_at or now)
@@ -255,7 +282,7 @@ class Monitor:
                     and not state.outage_notified
                 ):
                     outage = state.failures
-        if outage and self._tell(messages.outage(message, outage)):
+        if outage and self.tell(messages.outage(message, outage)):
             with self.store.update() as state:
                 state.outage_notified = True
         return Result(status, message)
@@ -268,8 +295,8 @@ class Monitor:
             self.undelivered = "；".join(item.error for item in sent.values() if not item.ok)
         return sent
 
-    def _tell(self, compose: Compose) -> bool:
-        """是否至少有一个渠道送达。没有设置渠道也算，反正无处可发。"""
+    def tell(self, compose: Compose) -> bool:
+        """发一条通知。是否至少有一个渠道送达；没有设置渠道也算，反正无处可发。"""
         sent = self._send(compose)
         return not sent or any(item.ok for item in sent.values())
 
@@ -317,7 +344,7 @@ class Monitor:
         where = "打开面板，点「续期」" if self.attended else "运行 `ruc-score login --password`"
         what = "填一次验证码" if state.credentials else "用密码登录一次"
         how = f"{where}，{what}，又能用 7 天。"
-        if self._tell(messages.login_expiring(session.cas_expires_at or now, how)):
+        if self.tell(messages.login_expiring(session.cas_expires_at or now, how)):
             with self.store.update() as latest:
                 latest.renewal_notified = not _has_newer_login(latest, state)
 
@@ -413,7 +440,7 @@ class Monitor:
         now, enough = self._clock(), self._stumbles >= STUMBLES_ALLOWED
         if enough and not self._alarmed and self.config.monitor.is_active(now):
             how = "到面板的设置里诊断" if self.attended else "运行 `ruc-score doctor`"
-            self._alarmed = self._tell(messages.monitoring_broken(self.trouble, how))
+            self._alarmed = self.tell(messages.monitoring_broken(self.trouble, how))
         delay = min(60 * 2 ** (self._stumbles - 1), 1800)
         self._sleep(lambda: now + delay)
 
@@ -428,11 +455,7 @@ class Monitor:
         self._hurry.set()
 
     def _rest(self, result: Result, on_result: Callable[[Result], None] | None) -> None:
-        """等到下一次检查。
-
-        每次最多睡半分钟再看一眼时间：这样改了配置能及时生效，
-        笔记本合盖几小时后再打开，也会马上补查，而不是接着数完剩下的几分钟。
-        """
+        """等到下一次检查。改了配置能及时生效，因为每次睡醒都重新算一遍时间。"""
         finished, jitter = self._clock(), random.uniform(0.9, 1.1)  # noqa: S311
         self.next_at = self.next_check(result, finished, jitter)
         if on_result:
@@ -440,15 +463,11 @@ class Monitor:
         self._sleep(lambda: self.next_check(result, finished, jitter))
 
     def _sleep(self, until: Callable[[], float]) -> None:
-        latest = self._clock()
-        while not self._hurry.is_set():
+        def due() -> float:
             self.next_at = until()
-            now = self._clock()
-            # 开机校时可能把钟往回拨几个小时，那样算出来的时间不能当真
-            if now >= self.next_at or now < latest - 60:
-                break
-            latest = now
-            self._hurry.wait(min(self.next_at - now, 30))
+            return self.next_at
+
+        nap(due, self._hurry, self._clock)
 
     def next_check(self, result: Result, finished: float, jitter: float = 1.0) -> float:
         """上一次检查在 ``finished`` 时结束，下一次应当在什么时候。"""
@@ -466,6 +485,29 @@ class Monitor:
         if result.ok and expires and expires > finished:  # 赶在 token 过期之前续上
             delay = min(delay, max(expires - finished - 60, 60))
         return finished + delay
+
+
+def nap(until: Callable[[], float], hurry: Event, clock: Callable[[], float]) -> None:
+    """睡到 ``until()``，或者被 ``hurry`` 叫醒。
+
+    每次最多睡半分钟再看一眼时间：笔记本合盖几小时后再打开，也会马上醒来，
+    而不是接着数完剩下的几分钟。
+    """
+    latest = clock()
+    while not hurry.is_set():
+        at, now = until(), clock()
+        # 开机校时可能把钟往回拨几个小时，那样算出来的时间不能当真
+        if now >= at or now < latest - 60:
+            break
+        latest = now
+        hurry.wait(min(at - now, 30))
+
+
+def _make_way(state: State, now: float) -> None:
+    """本人正在别处用这个账号，先让一让。"""
+    state.busy_until = now + YIELD_SECONDS
+    if state.session:
+        state.session.token = ""  # 旧 token 已被顶掉，下次直接静默登录
 
 
 def _suddenly_empty(before: Snapshot, now: Snapshot) -> bool:

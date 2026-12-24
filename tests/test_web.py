@@ -20,7 +20,8 @@ import requests
 from flask.testing import FlaskClient
 
 import ruc_score.web as web
-from conftest import Clock, Inbox
+from conftest import Clock, Inbox, sign_in
+from fake_center import section
 from fake_ruc import FakeRuc, course, summary
 from ruc_score import settings
 from ruc_score.client import Session
@@ -113,7 +114,8 @@ def test_other_host_names_are_refused(client: FlaskClient) -> None:
 
 
 @pytest.mark.parametrize(
-    "path", ["check", "seen", "logout", "login/wechat", "login/saved", "notify/test"]
+    "path",
+    ["check", "seen", "logout", "login/wechat", "login/saved", "notify/test", "picks", "picks/now"],
 )
 def test_changes_need_the_panel_header(client: FlaskClient, path: str) -> None:
     assert client.post(f"/api/{path}", json={}).status_code == 403
@@ -586,11 +588,97 @@ def test_every_program_counts_towards_the_latest_semester() -> None:
     assert [one["id"] for one in view._grades(snapshot)["courses"]] == ["2", "1"]
 
 
+# ---- 选课 ----
+
+
+@pytest.fixture
+def chooser(client: FlaskClient, ruc: FakeRuc, panel: Panel) -> FlaskClient:
+    """登录好了，有两个班可以选。"""
+    sign_in(ruc, panel.monitor.login)
+    ruc.center.rows["12"] = [section("史学概论"), section("目录学", xkrs=58, kbinfo=None)]
+    return client
+
+
+def pick(client: FlaskClient, section_id: str, **extra: Any) -> Any:
+    place = {"round": "R1", "category": "12///", "section": section_id}
+    return client.post("/api/picks", headers=HEADERS, json={**place, **extra}).json
+
+
+def test_from_finding_a_class_to_selecting_it(
+    chooser: FlaskClient, panel: Panel, ruc: FakeRuc
+) -> None:
+    (round,) = chooser.get("/api/courses/rounds").json
+    assert (round["id"], round["name"], round["enterable"]) == ("R1", "本科生选课", True)
+    categories = chooser.get("/api/courses/categories?round=R1").json
+    assert categories[0] == {"key": "12///", "name": "专业选修课"}
+    full, vacant = chooser.get("/api/courses/sections?round=R1&category=12///").json
+    assert (full["name"], full["free"], vacant["name"], vacant["free"]) == (
+        "史学概论",
+        0,
+        "目录学",
+        2,
+    )
+    assert "row" not in full
+
+    assert pick(chooser, full["id"]) == {"questions": []}
+    (question,) = pick(chooser, vacant["id"])["questions"]
+    assert "2 个名额" in question["text"]
+    assert len(chooser.get("/api/state").json["picks"]["targets"]) == 1
+    assert pick(chooser, vacant["id"], agreed=[question["key"]]) == {"questions": []}
+
+    panel.picker.step()
+    picks = chooser.get("/api/state").json["picks"]
+    assert [(one["name"], one["status"]) for one in picks["targets"]] == [
+        ("史学概论", "waiting"),
+        ("目录学", "selected"),
+    ]
+    assert picks["phase"] == "watching"
+    assert [event["text"] for event in picks["events"]] == ["选上了"]
+    assert ruc.center.submitted == ["目录学"]
+
+
+def test_changing_the_list(chooser: FlaskClient, panel: Panel) -> None:
+    def change(**body: Any) -> str:
+        return chooser.put("/api/picks", headers=HEADERS, json=body).json.get("error", "")
+
+    pick(chooser, "K-史学概论")
+    assert change(on=False, interval=60) == ""
+    assert change(limit=1) == ""
+    picks = chooser.get("/api/state").json["picks"]
+    assert (picks["on"], picks["interval"], picks["limit"]) == (False, 60, 1)
+    assert "最快 15 秒" in change(interval=5)
+    assert "填整数" in change(interval="60")
+    assert "填整数" in change(limit=1.5)
+
+    with panel.picker.store.update() as stored:
+        stored.targets[0].settle("stopped", "保存失败", 0)
+    assert chooser.post("/api/picks/again", headers=HEADERS, json={"id": "K-史学概论"}).json["ok"]
+    assert chooser.get("/api/state").json["picks"]["targets"][0]["status"] == "waiting"
+    assert chooser.post("/api/picks/now", headers=HEADERS).json == {"ok": True}
+    assert chooser.delete("/api/picks", headers=HEADERS, json={"id": "K-史学概论"}).json["ok"]
+    assert chooser.get("/api/state").json["picks"]["targets"] == []
+
+
+def test_school_refusals_reach_the_page(chooser: FlaskClient, ruc: FakeRuc) -> None:
+    ruc.center.rules = {"xkcscode12": "1"}
+    answer = chooser.get("/api/courses/categories?round=R1")
+    assert answer.status_code == 400
+    assert "先报志愿" in answer.json["error"]
+
+
+def test_damaged_list_does_not_hide_the_grades(chooser: FlaskClient, panel: Panel) -> None:
+    (panel.monitor.config.home / "picks.enc").write_bytes(b"broken")
+    state = chooser.get("/api/state").json
+    assert state["account"]["name"] == "测试同学"
+    assert state["picks"]["phase"] == "trouble"
+    assert "picks.enc 可以重新开始" in state["picks"]["problem"]
+
+
 # ---- 演示与启动 ----
 
 
 def test_demo_releases_one_grade_per_check(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setattr(DemoClient, "ensure", lambda _: None)
+    monkeypatch.setattr(DemoClient, "ensure", lambda *_, **__: None)
     with demo_monitor() as monitor:
         client = create_app(Panel(monitor, demo=True)).test_client()
         assert monitor.check().status is Status.UNCHANGED
@@ -600,6 +688,34 @@ def test_demo_releases_one_grade_per_check(monkeypatch: pytest.MonkeyPatch) -> N
         assert monitor.check().status is Status.UNCHANGED
         login = client.post("/api/login/wechat", headers=HEADERS, json={})
         assert "ruc-score web --demo" in login.json["error"]
+
+
+def test_demo_selects_a_class_when_a_seat_opens(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(DemoClient, "ensure", lambda *_, **__: None)
+    with demo_monitor() as monitor:
+        panel = Panel(monitor, demo=True)
+        picker = panel.picker
+        (round,) = picker.rounds()
+        found = {
+            section.id: (round.id, category.key, section.id)
+            for category in picker.categories(round.id)
+            for section in picker.sections(round.id, category.key)
+        }
+        assert len(found) == 11
+        assert picker.add(*found["敦煌文献导读/01班"]) == []
+        assert "时间冲突" in picker.add(*found["西方史学名著选读/01班"])[0].text
+        assert len(picker.add(*found["数字人文方法/01班"])) == 2
+        picker.step()
+        assert picker.phase == "watching"
+        now = time.time()
+        monkeypatch.setattr("ruc_score.web.demo.time", SimpleNamespace(time=lambda: now + 100))
+        picker.step()
+        (target,) = view.build(monitor, picker, demo=True)["picks"]["targets"]
+        assert (target["name"], target["status"], target["taken"]) == (
+            "敦煌文献导读",
+            "selected",
+            24,
+        )
 
 
 @contextlib.contextmanager

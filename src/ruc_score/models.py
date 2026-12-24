@@ -6,11 +6,13 @@ import re
 from collections import Counter
 from collections.abc import Iterable
 from dataclasses import asdict, dataclass, field, replace
+from datetime import timedelta, timezone
 from typing import Any
 
 from ruc_score.grading import point as point_of
 from ruc_score.grading import summarize, to_number
 
+CHINA = timezone(timedelta(hours=8))
 DEFAULT_ITEMS = {"1": "平时", "2": "期中", "3": "期末"}
 MAIN_PROGRAM = "主修"
 _SEMESTER = re.compile(r"\d\d(\d\d)-\d\d(\d\d)学年([秋春夏])")
