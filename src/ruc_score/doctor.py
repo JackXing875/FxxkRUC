@@ -6,11 +6,13 @@
 
 from __future__ import annotations
 
+import platform
 from collections.abc import Callable, Iterator
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
 from typing import Literal
 
+from ruc_score import __version__
 from ruc_score.client import RucClient
 from ruc_score.client.jw import PATHS
 from ruc_score.config import Config
@@ -28,6 +30,12 @@ class Outcome:
 
 class _Todo(Exception):
     """检查没有出错，只是还没设置。"""
+
+
+def about(kind: str) -> str:
+    """版本和系统。提 issue 时，先要知道的就是这些。"""
+    system = f"{platform.system()} {platform.release()}"
+    return f"RUC-Score {__version__} {kind}，Python {platform.python_version()}，{system}"
 
 
 def run(config: Config) -> Iterator[tuple[str, Outcome]]:

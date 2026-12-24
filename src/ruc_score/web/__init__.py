@@ -3,13 +3,17 @@
 from __future__ import annotations
 
 import contextlib
+import ctypes
 import json
 import logging
+import os
 import secrets
 import socket
 import sys
 import time
 import webbrowser
+from collections.abc import Callable, Iterator
+from ctypes import wintypes
 from threading import Thread
 from typing import Any
 
@@ -23,7 +27,7 @@ from ruc_score.monitor import Monitor
 from ruc_score.storage import write_private
 from ruc_score.web.app import COOKIE, HEADER, LOCAL_HOSTS, create_app
 from ruc_score.web.demo import demo_monitor
-from ruc_score.web.panel import Panel
+from ruc_score.web.panel import Panel, Shell
 
 RECORD = "panel.json"
 """正在运行的面板把地址记在数据目录里，别的命令靠它找到面板。"""
@@ -32,16 +36,26 @@ log = logging.getLogger(__name__)
 
 
 def serve(config: Config, *, open_browser: bool = True, demo: bool = False) -> None:
-    token = config.web.token if demo else _token(config)
     running = None if demo else _running(config)
     if running:  # 开机自启的那个可能已经在后台了，打开它就行，不用再起一个
-        _announce("面板已经在运行：%s", running["url"], token, open_browser)
+        _announce("面板已经在运行：%s", running["url"], token_for(config), open_browser)
         return
+    with hosting(config, demo=demo) as (url, panel):
+        _announce("面板地址：%s（按 Ctrl+C 停止）", url, panel.token, open_browser)
+        wait(panel)
+    log.info("面板已停止")
 
+
+@contextlib.contextmanager
+def hosting(
+    config: Config, *, demo: bool = False, shell: Shell | None = None
+) -> Iterator[tuple[str, Panel]]:
+    """启动面板和监控，给出面板的地址；离开时把它们停掉。"""
     source = demo_monitor() if demo else contextlib.nullcontext(Monitor(config, attended=True))
     with source as monitor:
         monitor.login.adopt_exported()
-        panel = Panel(monitor, token=token, demo=demo)
+        token = config.web.token if demo else token_for(config)
+        panel = Panel(monitor, token=token, demo=demo, shell=shell)
         server = _listen(create_app(panel), config)
         url = _url(config.web.host, server.effective_port)
         record = config.home / RECORD
@@ -50,11 +64,10 @@ def serve(config: Config, *, open_browser: bool = True, demo: bool = False) -> N
         panel.start()
         try:
             if not demo:
-                write_private(record, json.dumps({"url": url, "id": panel.id}).encode())
-            _announce("面板地址：%s（按 Ctrl+C 停止）", url, token, open_browser)
-            while not panel.leaving.wait(0.5):  # Windows 上不带超时的等待收不到 Ctrl+C
-                pass
-        except KeyboardInterrupt:
+                about = {"url": url, "id": panel.id, "pid": os.getpid()}
+                write_private(record, json.dumps(about).encode())
+            yield url, panel
+        except KeyboardInterrupt:  # 按了 Ctrl+C，或者被 systemd 停掉，都算正常退出
             pass
         finally:
             panel.stop()
@@ -64,7 +77,12 @@ def serve(config: Config, *, open_browser: bool = True, demo: bool = False) -> N
             logging.getLogger("waitress").disabled = True
             with contextlib.suppress(OSError):
                 server.trigger.pull_trigger(server.close)
-        log.info("面板已停止")
+
+
+def wait(panel: Panel) -> None:
+    """一直等到有人让面板退出。"""
+    while not panel.leaving.wait(0.5):  # Windows 上不带超时的等待收不到 Ctrl+C
+        pass
 
 
 def stop(config: Config) -> bool:
@@ -72,20 +90,21 @@ def stop(config: Config) -> bool:
     running = _running(config)
     if not running:
         return False
-    headers, cookies = {HEADER: "1"}, {COOKIE: _token(config)}
-    try:
-        with _direct() as http:
-            url = f"{running['url']}/api/quit"
-            reply = http.post(url, headers=headers, cookies=cookies, timeout=5)
+    with _watching(running.get("pid")) as exited:
+        headers, cookies = {HEADER: "1"}, {COOKIE: token_for(config)}
+        try:
+            with _direct() as http:
+                url = f"{running['url']}/api/quit"
+                reply = http.post(url, headers=headers, cookies=cookies, timeout=5)
+        except requests.RequestException as exc:
+            raise ConfigError(f"无法让面板退出（{type(exc).__name__}）") from None
         if not reply.ok:
             raise ConfigError(f"面板拒绝退出：{reply.json().get('error', reply.status_code)}")
-    except requests.RequestException as exc:
-        raise ConfigError(f"无法让面板退出（{type(exc).__name__}）") from None
-    deadline = time.monotonic() + 10
-    while _alive(running):
-        if time.monotonic() > deadline:
-            raise ConfigError("面板没有按时退出，请在任务管理器里结束它")
-        time.sleep(0.2)
+        deadline = time.monotonic() + 15
+        while _alive(running) or not exited():
+            if time.monotonic() > deadline:
+                raise ConfigError("面板没有按时退出，请在任务管理器里结束它")
+            time.sleep(0.2)
     return True
 
 
@@ -145,22 +164,41 @@ def _url(host: str, port: int) -> str:
     return f"http://{reachable}:{port}"
 
 
-def _running(config: Config) -> dict[str, str] | None:
+def _running(config: Config) -> dict[str, Any] | None:
     """本人正在运行的面板。"""
     try:
-        record: dict[str, str] = json.loads((config.home / RECORD).read_text(encoding="utf-8"))
+        record: dict[str, Any] = json.loads((config.home / RECORD).read_text(encoding="utf-8"))
     except (OSError, ValueError):
         return None
     return record if _alive(record) else None
 
 
-def _alive(record: dict[str, str]) -> bool:
+def _alive(record: dict[str, Any]) -> bool:
     """记录可能过时了：面板意外退出后，同一个端口上也许已经是别人的程序。"""
     try:
         with _direct() as http:
-            return http.get(f"{record['url']}/api/panel", timeout=1).text == record["id"]
+            reply = http.get(f"{record['url']}/api/panel", timeout=1)
+            return reply.text == str(record["id"])
     except requests.RequestException:
         return False
+
+
+@contextlib.contextmanager
+def _watching(pid: int | None) -> Iterator[Callable[[], bool]]:
+    """盯着一个进程，看它是不是已经结束。
+
+    面板答不上话之后，进程还要收一会儿尾。Windows 上，在它结束之前不能替换程序文件。
+    """
+    if sys.platform == "win32" and pid not in {None, os.getpid()}:
+        kernel = ctypes.WinDLL("kernel32")
+        kernel.OpenProcess.restype = wintypes.HANDLE
+        process = wintypes.HANDLE(kernel.OpenProcess(0x0010_0000, False, pid))  # SYNCHRONIZE
+        try:
+            yield lambda: not process or kernel.WaitForSingleObject(process, 0) == 0
+        finally:
+            kernel.CloseHandle(process)
+    else:
+        yield lambda: True
 
 
 def _direct() -> requests.Session:
@@ -170,7 +208,7 @@ def _direct() -> requests.Session:
     return session
 
 
-def _token(config: Config) -> str:
+def token_for(config: Config) -> str:
     """访问口令，没设置就生成一个并记住。
 
     只在自己的 Windows 或 Mac 上用时可以没有。Linux 服务器常常多人共用，

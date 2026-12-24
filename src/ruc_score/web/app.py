@@ -165,6 +165,28 @@ def create_app(panel: Panel) -> Flask:
         panel.logout()
         return jsonify(ok=True)
 
+    # ---- 程序本身 ----
+
+    @app.post("/api/app/show")
+    def show() -> Response | tuple[Response, int]:
+        if not panel.shell:
+            return _error("这是网页版，没有窗口", 404)
+        panel.shell.show()
+        return jsonify(ok=True)
+
+    @app.put("/api/app/autostart")
+    def start_with_system() -> Response:
+        panel.start_with_system(bool(_body().get("on")))
+        return jsonify(ok=True)
+
+    @app.post("/api/update")
+    def newer_version() -> Response:
+        return jsonify(panel.newer_version())
+
+    @app.post("/api/doctor")
+    def diagnose() -> Response:
+        return jsonify(panel.diagnose())
+
     # ---- 设置 ----
 
     @app.get("/api/settings")

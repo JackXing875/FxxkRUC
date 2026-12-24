@@ -22,11 +22,22 @@ function keep(data) {
 const dirty = () => JSON.stringify(draft) !== saved;
 window.addEventListener('beforeunload', (event) => dirty() && event.preventDefault());
 
+// 桌面版关窗口之前会来问一声，因为那里没有浏览器的「要离开吗」
+let warned = false;
+window.mayClose = () => {
+  if (!dirty() || warned) return true;
+  warned = true;
+  location.hash = '#/settings';
+  toast('设置里有改动没保存。再点一次关闭，就不保存了', 'bad');
+  return false;
+};
+
 export default function settings(root, actions) {
   root.append(h('header', { class: 'page' }, h('h1', null, '设置')));
   const account = slot(root);
   const form = h('form', null, h('p', { class: 'loading' }, '正在读取'));
-  root.append(form);
+  const about = program(actions);
+  root.append(form, about.node);
   form.addEventListener('submit', (event) => event.preventDefault());
   let failed = false;
   if (dirty()) show();
@@ -45,6 +56,7 @@ export default function settings(root, actions) {
   function show() {
     const unsaved = h('p', { role: 'status' });
     const mark = () => {
+      warned = false;
       form.classList.toggle('dirty', dirty());
       tell(unsaved, dirty() ? '有改动没保存' : '');
     };
@@ -193,11 +205,66 @@ export default function settings(root, actions) {
 
   return (state) => {
     account(state.account, () => showAccount(state.account));
+    about.update(state);
     if (failed) { // 面板恢复了，重新读一次
       failed = false;
       load();
     }
   };
+}
+
+const LEVELS = { ok: '正常', todo: '待办', failed: '失败' };
+
+/** 「程序」一栏：开机自启（只有桌面版有）、检查更新、诊断。 */
+function program(actions) {
+  const startup = h('input', { type: 'checkbox' });
+  startup.addEventListener('change', busy(async () => {
+    await api('app/autostart', { method: 'PUT', body: { on: startup.checked } });
+    actions.refresh();
+  }));
+  const toggle = h('div', { class: 'checks', hidden: true }, h('label', null, startup, '开机自动启动，不打开窗口，只在后台查分'));
+  const answer = h('div', { role: 'status' });
+  let current;
+  const update = async () => {
+    const { page, version: newer } = await api('update', { method: 'POST' });
+    const link = h('a', { href: page, target: '_blank', rel: 'noreferrer' }, '去下载');
+    answer.replaceChildren(h('p', null, newer ? [`有新版本 ${newer}，`, link, '。'] : `${current} 已经是最新版。`));
+  };
+  const diagnose = async () => {
+    answer.replaceChildren(h('p', { class: 'loading' }, '正在逐项检查'));
+    try {
+      answer.replaceChildren(...report(await api('doctor', { method: 'POST' })));
+    } catch (error) {
+      answer.replaceChildren();
+      throw error;
+    }
+  };
+  return {
+    node: group(
+      '程序',
+      toggle,
+      h('p', { class: 'hint' }, clauses('查不了成绩，或者收不到通知时，可以诊断一下，看看是哪里的问题。')),
+      h('div', { class: 'row' }, h('button', { onclick: busy(update) }, '检查更新'), h('button', { onclick: busy(diagnose) }, '诊断')),
+      answer,
+    ),
+    update({ autostart, version }) {
+      toggle.hidden = autostart == null;
+      if (!startup.hasAttribute('aria-disabled')) startup.checked = !!autostart;
+      current = version;
+    },
+  };
+}
+
+function report(found) {
+  const text = found.map(({ detail, level, name }) => [LEVELS[level], `${name}：${detail}`].filter(Boolean).join(' ')).join('\n');
+  const copy = async () => {
+    await navigator.clipboard.writeText(text);
+    toast('已复制，提问题时可以附上');
+  };
+  return [
+    h('ul', { class: 'report' }, found.map(({ detail, level, name }) => h('li', { class: level }, h('b', null, name), h('span', null, detail), h('i', null, LEVELS[level])))),
+    navigator.clipboard && h('button', { onclick: busy(copy) }, '复制结果'),
+  ].filter(Boolean);
 }
 
 const group = (title, ...content) =>

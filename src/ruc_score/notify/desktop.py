@@ -7,6 +7,7 @@ import json
 import platform
 import shutil
 import subprocess
+from collections.abc import Callable
 
 from ruc_score.errors import NotifyError
 from ruc_score.notify.base import TIMEOUT, Channel, Message
@@ -35,6 +36,10 @@ _NO_WINDOW: int = getattr(subprocess, "CREATE_NO_WINDOW", 0)
 """面板在后台运行时没有终端，不加这个标志的话，每次通知都会闪出一个黑窗口。"""
 
 
+present: Callable[[Message], None] | None = None
+"""桌面版开着的时候，由它用自己的图标弹出通知，不必借用别的程序。"""
+
+
 class Desktop(Channel):
     type = "desktop"
     label = "桌面通知"
@@ -42,6 +47,9 @@ class Desktop(Channel):
     options = ()
 
     def send(self, message: Message) -> None:
+        if present:
+            present(message)
+            return
         text = message.text[:240]
         try:
             done = subprocess.run(  # noqa: S603

@@ -146,7 +146,7 @@ def test_html_is_escaped() -> None:
 
 
 def test_backticks_around_commands_are_only_for_markdown() -> None:
-    message = messages.monitoring_broken("KeyError")("full")
+    message = messages.monitoring_broken("KeyError", "运行 `ruc-score doctor`")("full")
     assert "`ruc-score doctor`" in message.markdown
     assert "ruc-score doctor" in message.text and "`" not in message.text
     assert "ruc-score doctor" in message.html and "`" not in message.html

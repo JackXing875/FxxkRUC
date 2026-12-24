@@ -1,0 +1,5 @@
+# 打包桌面版要用的工具，其余组件来自 pyproject.toml。改动以后重新锁定版本：
+#   uv pip compile pyproject.toml packaging/requirements.in --extra desktop \
+#     --excludes packaging/excludes.txt --python-version 3.13 --python-platform windows \
+#     --only-binary :all: --generate-hashes --output-file packaging/requirements.txt
+pyinstaller

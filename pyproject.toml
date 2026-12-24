@@ -5,7 +5,7 @@ build-backend = "hatchling.build"
 [project]
 name = "ruc-score"
 dynamic = ["version"]
-description = "中国人民大学成绩监控：微信确认登录，出分即时通知，自带本地成绩面板"
+description = "中国人民大学成绩监控：微信确认登录，出分即时通知，自带桌面版和本地成绩面板"
 readme = "README.md"
 requires-python = ">=3.10"
 license = "MIT AND OFL-1.1" # 面板里的 Poppins 字体是 OFL
@@ -16,6 +16,7 @@ classifiers = [
   "Development Status :: 4 - Beta",
   "Environment :: Console",
   "Environment :: Web Environment",
+  "Environment :: Win32 (MS Windows)",
   "Intended Audience :: End Users/Desktop",
   "Natural Language :: Chinese (Simplified)",
   "Operating System :: Microsoft :: Windows",
@@ -37,6 +38,12 @@ dependencies = [
   "segno>=1.6",
   "tomlkit>=0.13",
   "waitress>=3.0",
+]
+
+[project.optional-dependencies]
+desktop = [ # 桌面版的窗口，只有 Windows 需要
+  "pythonnet>=3.0.5; sys_platform == 'win32'",
+  "pywebview>=6.2,<7; sys_platform == 'win32'", # 只用它带的 WebView2 组件
 ]
 
 [project.urls]
@@ -87,9 +94,14 @@ ignore = [
 
 [tool.ruff.lint.per-file-ignores]
 "tests/*" = ["S"]
+"packaging/*" = ["S"]
 
 [tool.mypy]
 python_version = "3.10"
 packages = ["ruc_score"]
 strict = true
 warn_unreachable = true
+
+[[tool.mypy.overrides]] # .NET 的组件没有类型说明
+module = ["clr", "System.*", "Microsoft.*"]
+ignore_missing_imports = true

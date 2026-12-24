@@ -374,6 +374,17 @@ def web(host: str | None, port: int | None, no_browser: bool, demo: bool, stop: 
         panel.serve(config, open_browser=not no_browser, demo=demo)
 
 
+@cli.command()
+@click.option("--hidden", is_flag=True, help="先不打开窗口，只在后台运行。")
+@click.option("--demo", is_flag=True, help="用虚构的数据演示，不需要登录。")
+def app(hidden: bool, demo: bool) -> None:
+    """打开桌面版，目前只有 Windows 能用。"""
+    from ruc_score import desktop
+
+    with desktop.explaining():
+        desktop.run(load_config(), hidden=hidden, demo=demo)
+
+
 @cli.command("autostart")
 @click.option("--off", is_flag=True, help="取消开机自启，并停止后台面板。")
 def autostart_command(off: bool) -> None:
@@ -450,15 +461,14 @@ def export_session_command(key: str | None) -> None:
 @cli.command()
 def doctor() -> None:
     """逐项检查网络、学校接口、登录状态和配置，排查问题时先运行它。"""
-    from ruc_score.doctor import run
+    from ruc_score.doctor import about, run
 
     marks = {
         "ok": "[green]正常[/green]",
         "todo": "[yellow]待办[/yellow]",
         "failed": "[red]失败[/red]",
     }
-    system = f"{platform.system()} {platform.release()}"
-    console.print(f"RUC-Score {__version__}，Python {platform.python_version()}，{system}")
+    console.print(about("命令行"))
     failed = False
     for name, outcome in run(load_config()):
         failed |= outcome.level == "failed"

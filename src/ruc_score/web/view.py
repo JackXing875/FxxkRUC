@@ -15,11 +15,13 @@ from ruc_score.storage import HistoryEntry, State
 HISTORY_SHOWN = 60
 
 
-def build(monitor: Monitor, *, demo: bool) -> dict[str, Any]:
+def build(monitor: Monitor, *, demo: bool, autostart: bool | None = None) -> dict[str, Any]:
+    """``autostart`` 是桌面版开机时会不会自动启动，网页版没有这一项。"""
     state = monitor.store.load()
     return {
         "version": __version__,
         "demo": demo,
+        "autostart": autostart,
         "scale": SCALE,
         "account": _account(state, monitor.now()),
         "monitor": _monitor(monitor, state),

@@ -1,42 +1,49 @@
-"""开机自启：登录系统后，面板自动在后台运行。
+"""开机自启：登录系统后，自动在后台运行。
 
 三个系统各用自己的标准做法，都只影响当前用户，也都能在系统设置里看到和关掉。
 """
 
 from __future__ import annotations
 
+import contextlib
 import plistlib
 import subprocess
 import sys
 from pathlib import Path
+from typing import Any
 
 from ruc_score.errors import RucScoreError
 from ruc_score.storage import private_dir
 
 NAME = "RUC-Score"
 RUN_KEY = r"Software\Microsoft\Windows\CurrentVersion\Run"
+APPROVED_KEY = r"Software\Microsoft\Windows\CurrentVersion\Explorer\StartupApproved\Run"
+"""在任务管理器里禁用了哪些，记在这里。"""
 AGENT = "io.github.jackxing875.ruc-score"
 UNIT = "ruc-score.service"
 
+PANEL = ("web", "--no-browser")
+DESKTOP = ("app", "--hidden")
 
-def command() -> list[str]:
+
+def command(arguments: tuple[str, ...] = PANEL) -> list[str]:
+    """在后台运行本程序的命令。"""
+    if getattr(sys, "frozen", False):  # 打包好的桌面版，自己就是一个程序
+        return [sys.executable, *arguments]
     python = Path(sys.executable)
     windowless = python.with_name("pythonw.exe")
     if windowless.exists():  # 没有黑窗口的解释器，只有 Windows 才有
         python = windowless
-    return [str(python), "-m", "ruc_score", "web", "--no-browser"]
+    return [str(python), "-m", "ruc_score", *arguments]
 
 
 def enable(log_file: Path) -> None:
     """登记开机自启，并立即在后台启动面板。"""
     if sys.platform == "win32":
-        import winreg
-
-        with winreg.CreateKey(winreg.HKEY_CURRENT_USER, RUN_KEY) as key:
-            line = subprocess.list2cmdline(command())
-            winreg.SetValueEx(key, NAME, 0, winreg.REG_SZ, line)
+        arguments = DESKTOP if getattr(sys, "frozen", False) else PANEL
+        register(arguments)
         subprocess.Popen(  # noqa: S603
-            command(),
+            command(arguments),
             creationflags=subprocess.DETACHED_PROCESS | subprocess.CREATE_NEW_PROCESS_GROUP,
             close_fds=True,
         )
@@ -62,6 +69,42 @@ def enable(log_file: Path) -> None:
         _run("systemctl", "--user", "daemon-reload")
         _run("systemctl", "--user", "enable", UNIT)
         _run("systemctl", "--user", "restart", UNIT)
+
+
+def register(arguments: tuple[str, ...] = DESKTOP) -> None:
+    """只登记，不启动。桌面版自己已经在运行了。"""
+    if sys.platform == "win32":
+        import winreg
+
+        with winreg.CreateKey(winreg.HKEY_CURRENT_USER, RUN_KEY) as key:
+            line = subprocess.list2cmdline(command(arguments))
+            winreg.SetValueEx(key, NAME, 0, winreg.REG_SZ, line)
+        # 在任务管理器里禁用过的，光登记不会生效
+        with (
+            contextlib.suppress(FileNotFoundError),
+            winreg.OpenKey(
+                winreg.HKEY_CURRENT_USER, APPROVED_KEY, access=winreg.KEY_SET_VALUE
+            ) as key,
+        ):
+            winreg.DeleteValue(key, NAME)
+
+
+def enabled() -> bool:
+    """开机时会不会自动启动。在任务管理器里禁用了，就不算。"""
+    on = False
+    if sys.platform == "win32":
+        import winreg
+
+        def read(path: str) -> Any:
+            try:
+                with winreg.OpenKey(winreg.HKEY_CURRENT_USER, path) as key:
+                    return winreg.QueryValueEx(key, NAME)[0]
+            except FileNotFoundError:
+                return None
+
+        approved = read(APPROVED_KEY)
+        on = read(RUN_KEY) is not None and not (approved and approved[0] & 1)
+    return on
 
 
 def disable() -> bool:

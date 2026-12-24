@@ -16,8 +16,8 @@ body:
   - type: textarea
     id: doctor
     attributes:
-      label: ruc-score doctor 的输出
-      description: 包含版本号，以及网络、学校接口、登录和配置的检查结果，不含成绩和学号。
+      label: 诊断结果
+      description: 在「设置」最下面点「诊断」，再点「复制结果」；也可以运行 `ruc-score doctor`。里面有版本号，以及网络、学校接口、登录和配置的检查结果，不含成绩和学号。
       render: text
     validations:
       required: true
@@ -25,6 +25,6 @@ body:
     id: where
     attributes:
       label: 运行方式
-      options: [自己的电脑, 服务器, Docker, GitHub Actions]
+      options: [桌面版, 自己的电脑（用 Python 安装）, 服务器, Docker, GitHub Actions]
     validations:
       required: true

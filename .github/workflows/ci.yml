@@ -72,6 +72,10 @@ jobs:
           name: dist
           path: dist/
 
+  windows:
+    if: ${{ !github.event.repository.private }}
+    uses: ./.github/workflows/windows.yml
+
   docker:
     if: ${{ !github.event.repository.private }}
     runs-on: ubuntu-latest

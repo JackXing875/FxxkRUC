@@ -345,7 +345,8 @@ class Monitor:
             message = messages.login_needed(pending.link, pending.image, minutes)
         except (LoginFailed, NetworkError) as exc:
             log.warning("生成登录链接失败：%s", exc)
-            message = messages.login_expired_hint("请运行 `ruc-score login` 重新登录。")
+            where = "打开面板" if self.attended else "运行 `ruc-score login`"
+            message = messages.login_expired_hint(f"请{where}重新登录。")
         if not any(item.ok for item in self._send(message).values()):
             return False
         with self.store.update() as latest:
@@ -411,7 +412,8 @@ class Monitor:
             self.trouble = f"检查时发生意外（{type(exc).__name__}），详情见日志"
         now, enough = self._clock(), self._stumbles >= STUMBLES_ALLOWED
         if enough and not self._alarmed and self.config.monitor.is_active(now):
-            self._alarmed = self._tell(messages.monitoring_broken(self.trouble))
+            how = "到面板的设置里诊断" if self.attended else "运行 `ruc-score doctor`"
+            self._alarmed = self._tell(messages.monitoring_broken(self.trouble, how))
         delay = min(60 * 2 ** (self._stumbles - 1), 1800)
         self._sleep(lambda: now + delay)
 

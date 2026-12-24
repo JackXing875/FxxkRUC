@@ -230,6 +230,17 @@ def file_lock(path: Path) -> Iterator[None]:
         os.close(handle)
 
 
+@contextlib.contextmanager
+def claim(path: Path) -> Iterator[bool]:
+    """占住一个文件，直到离开。已经被别的进程占着就给出 ``False``，不等。"""
+    private_dir(path.parent)
+    handle = os.open(path, os.O_RDWR | os.O_CREAT, 0o600)
+    try:
+        yield _try_lock(handle)
+    finally:
+        os.close(handle)
+
+
 def _try_lock(handle: int) -> bool:
     try:
         if sys.platform == "win32":

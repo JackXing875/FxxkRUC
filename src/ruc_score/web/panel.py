@@ -6,22 +6,40 @@ import base64
 import secrets
 import time
 from threading import Event, Lock, Thread
-from typing import Any
+from typing import Any, Protocol
 
-from ruc_score import messages, settings
+from ruc_score import autostart, doctor, messages, settings, update
 from ruc_score.client import Session
 from ruc_score.errors import ApiError, ConfigError, LoginFailed, NetworkError, NotifyError
 from ruc_score.login import PendingPassword, PendingWeChat
-from ruc_score.monitor import Monitor
+from ruc_score.monitor import Monitor, Result
 from ruc_score.notify import Notifier
 from ruc_score.web import view
 
 
+class Shell(Protocol):
+    """桌面版的窗口和图标。网页版没有。"""
+
+    def show(self) -> None:
+        """打开窗口，已经开着就放到最前面。"""
+
+    def refresh(self, result: Result | None = None) -> None:
+        """查过一次、登录变了，或者新成绩看过了，图标要跟着变。"""
+
+
 class Panel:
-    def __init__(self, monitor: Monitor, *, token: str = "", demo: bool = False) -> None:
+    def __init__(
+        self,
+        monitor: Monitor,
+        *,
+        token: str = "",
+        demo: bool = False,
+        shell: Shell | None = None,
+    ) -> None:
         self.monitor = monitor
         self.token = token
         self.demo = demo
+        self.shell = shell
         self.id = secrets.token_hex(8)
         """同一台机器上可能有几个人的面板，靠它认出自己的。"""
         self.leaving = Event()
@@ -29,7 +47,9 @@ class Panel:
         self._pending: PendingWeChat | PendingPassword | None = None
         self._login = Lock()
         """学校的登录流程是有状态的，页面上的重复点击要排队。"""
-        self._thread = Thread(target=monitor.watch, name="monitor", daemon=True)
+        self._thread = Thread(
+            target=monitor.watch, args=(self._changed,), name="monitor", daemon=True
+        )
 
     def start(self) -> None:
         self._thread.start()
@@ -38,10 +58,15 @@ class Panel:
         self.monitor.stop()
         self._thread.join(timeout=3)
 
+    def _changed(self, result: Result | None = None) -> None:
+        if self.shell:
+            self.shell.refresh(result)
+
     # ---- 查看 ----
 
     def view(self) -> dict[str, Any]:
-        return view.build(self.monitor, demo=self.demo)
+        startup = autostart.enabled() if self.shell else None
+        return view.build(self.monitor, demo=self.demo, autostart=startup)
 
     def mark_seen(self, until: float | None = None) -> None:
         """``until`` 是页面上最晚一条的时间，在它之后的还没显示出来，不算看过。"""
@@ -49,6 +74,13 @@ class Panel:
         with self.monitor.store.update() as state:
             # 钟快的时候记下的，会比现在还晚；照着它记，接下来几小时新出的就都算看过了
             state.seen_at = max(state.seen_at, min(until or now, now))
+        self._changed()
+
+    def unseen(self) -> int:
+        """有几门课的变动还没看过。"""
+        state = self.monitor.store.load()
+        fresh = [entry for entry in state.history if entry.at > state.seen_at]
+        return len({change.course.identity for entry in fresh for change in entry.changes})
 
     # ---- 登录 ----
 
@@ -94,6 +126,7 @@ class Panel:
     def logout(self) -> None:
         self.monitor.login.logout()
         self.monitor.cancel_prompt.set()
+        self._changed()
 
     def _password_login(self) -> PendingPassword:
         if not isinstance(self._pending, PendingPassword):
@@ -125,6 +158,25 @@ class Panel:
         if not result.ok:
             raise NotifyError(result.error)
         self.monitor.undelivered = ""
+
+    # ---- 程序本身 ----
+
+    def start_with_system(self, on: bool) -> None:
+        if not self.shell:
+            raise ConfigError("请用 `ruc-score autostart` 设置开机自启")
+        autostart.register() if on else autostart.disable()
+
+    def newer_version(self) -> dict[str, str]:
+        return {"version": update.newer_version(), "page": update.RELEASES}
+
+    def diagnose(self) -> list[dict[str, str]]:
+        if self.demo:
+            raise ConfigError("演示没有连学校，不用诊断")
+        kind = "桌面版" if self.shell else "网页版"
+        found = [{"level": "", "name": "版本", "detail": doctor.about(kind)}]
+        for name, outcome in doctor.run(self.monitor.config):
+            found.append({"level": outcome.level, "name": name, "detail": outcome.detail})
+        return found
 
 
 def _captcha(pending: PendingPassword) -> str:

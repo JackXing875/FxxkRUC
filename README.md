@@ -4,7 +4,15 @@
 </h1>
 
 <p align="center">
-  人大期末成绩监控：出分后自动通知你，还有一个本地的成绩面板。
+  人大期末成绩监控：出分后自动通知你，还能看绩点、排名和走势。
+</p>
+
+<p align="center">
+  <a href="https://github.com/JackXing875/FxxkRUC/releases/latest/download/RUC-Score-Setup.exe"><b>下载 Windows 版</b></a>
+  &nbsp;|&nbsp;
+  <a href="#用-python-安装">用 Python 安装</a>
+  &nbsp;|&nbsp;
+  <a href="CHANGELOG.md">更新日志</a>
 </p>
 
 <p align="center">
@@ -14,19 +22,20 @@
 </p>
 
 <picture>
-  <source media="(prefers-color-scheme: dark)" srcset="docs/images/overview-dark.png">
-  <img src="docs/images/overview-light.png" alt="面板的总览页：最上面写着「出分了，还差三门」，下面是新出的史料研读 89 分，右边是总绩点和排名，再往下是这学期其他的课、绩点走势和等级分布">
+  <source media="(prefers-color-scheme: dark)" srcset="docs/images/window-dark.png">
+  <img src="docs/images/window-light.png" alt="Windows 上的窗口：最上面写着「出分了，还差三门」，下面是新出的史料研读 89 分，右边是总绩点和排名，再往下是这学期其他的课">
 </picture>
 
-2026 年暑假，学校把微人大换成了数智人大，旧版脚本因此失效。2.0 是针对新系统的重写版，[改了什么看这里](CHANGELOG.md)。
+2026 年暑假，学校把微人大换成了数智人大，旧版脚本因此失效。从 2.0 开始，针对新系统重写。
 
 ## 功能
 
+- **桌面版**：Windows 上双击安装就能用。关掉窗口也在后台查分，出分时在屏幕右下角弹出通知。不想装的话，也可以只用浏览器打开。
 - **出分通知**：有新成绩、成绩被更正或撤回时通知你，并附上总绩点和专业排名的变化。可以发到邮箱、微信、钉钉、飞书、手机推送等 [11 种渠道](#通知渠道)。
 - **登录**：用微信扫码，或者点开链接确认。也可以用密码，勾上「记住密码」以后只填验证码，一次管 7 天，快到期时会提醒你续期。登录过期了会把新的登录链接发给你，在微信里点开确认就能继续。
 - **成绩面板**：新出的成绩放在最前面，还能看总绩点、排名、绩点走势和等级分布。成绩单可以搜索、按类别筛选、导出 CSV。手机和深色模式都能用。
 - **绩点模拟**：给没出分的课选上预期等级，看总绩点会变成多少；或者定个目标，算出之后的课平均要拿多少。
-- **数据留在你手里**：成绩和登录信息加密保存在你自己的设备上。程序只和学校以及你设置的通知渠道通信。
+- **数据留在你手里**：成绩和登录信息加密保存在你自己的设备上。程序只和学校以及你设置的通知渠道通信，点「检查更新」时才会连一下 GitHub。
 
 <p align="center">
   <img src="docs/images/mail.png" height="400" alt="邮件通知：两门课的成绩，总绩点和专业排名的变化">
@@ -34,12 +43,31 @@
 </p>
 
 <p align="center">
+  <img src="docs/images/charts.png" alt="总览页下面的两张图：每学期的绩点和累计绩点，以及 A、A-、B+、B 各有几门">
+</p>
+
+<p align="center">
   <img src="docs/images/simulator.png" alt="绩点模拟：给三门还没出分的课选上预期等级，右边显示预计总绩点 3.768，还能算出要达到 3.8 平均得拿多少">
 </p>
 
-## 开始使用
+## 安装
 
-目前支持 Windows 和 Linux，还没有正式支持 macOS。
+### Windows
+
+1. 下载 [RUC-Score-Setup.exe](https://github.com/JackXing875/FxxkRUC/releases/latest/download/RUC-Score-Setup.exe)，双击安装。不需要管理员权限，也不用先装 Python。
+2. 打开以后点「登录」，用微信扫码确认。
+
+安装程序没有买代码签名证书，所以下载和安装时可能会被拦一下：Edge 提示「通常不会下载」时，点「…」再选「保留」；出现「Windows 已保护你的电脑」时，点「更多信息」，再点「仍要运行」。不放心的话，可以[核对它的来源](SECURITY.md#安装程序)。
+
+登录之后每 10 分钟查一次成绩，出分时弹出通知。想发到微信、邮箱或者手机上，到「设置」里添加[通知渠道](#通知渠道)，点「发送测试」，收到了再点「保存」。
+
+关掉窗口后，它还在后台查分。图标在任务栏右边，可能收在「^」里：点一下打开窗口；点右键可以立即检查、在浏览器中打开，或者退出。
+
+适用于 64 位的 Windows 11 和 Windows 10（1809 或更新）。
+
+### 用 Python 安装
+
+这样装的没有窗口，用浏览器打开，功能是一样的，另外还能用[命令行](#命令行)。Windows 和 Linux 都可以，还没有正式支持 macOS。
 
 需要 [Python](https://www.python.org/downloads/) 3.10 或更高版本。在 Windows 上安装时，记得勾选「Add python.exe to PATH」。
 
@@ -59,7 +87,7 @@ ruc-score web --demo
 ruc-score web
 ```
 
-浏览器会自动打开面板。点「登录」，用微信扫码确认，再到「设置」里添加通知渠道，点「发送测试」，收到了再点「保存」。
+浏览器会自动打开面板。登录和设置通知的方法和上面一样，只是要自己添加至少一个通知渠道。
 
 这个命令运行期间，每 10 分钟查一次成绩，关掉网页也没关系。想让它一直在后台运行，并且开机后自动启动：
 
@@ -96,6 +124,8 @@ ruc-score autostart
 通知会经过第三方服务器，不想让分数出现在上面，可以改成只写课程名，或者只提示有更新。
 
 ## 命令行
+
+用 Python 安装的才有这些命令。
 
 | 命令 | 作用 |
 | --- | --- |
@@ -136,17 +166,31 @@ ruc-score autostart
 **有的课没有显示成绩？**
 没有完成评教的课，教务系统会隐藏成绩。遇到这种情况，面板和通知都会提醒你。
 
+**桌面版没有打开窗口，而是打开了浏览器？**
+窗口用的是 Windows 自带的 WebView2，这台电脑上没有。用浏览器一样能用；想要窗口的话，到[微软的网站](https://developer.microsoft.com/microsoft-edge/webview2/consumer/)装上 WebView2，再重新打开 RUC-Score。
+
+**提示被「智能应用控制」阻止，没有「仍要运行」？**
+Windows 11 的这项设置不让没有签名的程序运行，也不能单独放行某一个。请改用 [Python 安装](#用-python-安装)。
+
+**原来用 Python 装的，想换成桌面版？**
+直接安装就行，登录、成绩和设置都接着用，原来在后台运行的那个会自动退出。没问题的话，运行 `pip uninstall ruc-score` 把旧的删掉。
+
 **提示找不到 pip 或 ruc-score 命令？**
 分别换成 `python -m pip` 和 `python -m ruc_score`，例如 `python -m ruc_score web`。
 
 **怎么更新？**
-先运行 `pip uninstall ruc-score`，再运行一遍安装命令，成绩和设置都还在。如果开启了后台运行，再运行一次 `ruc-score autostart`，换成新版。
+在「设置」最下面点「检查更新」。成绩和设置都会保留。
+
+- 桌面版：下载新的安装程序，直接安装。
+- 用 Python 安装的：先运行 `pip uninstall ruc-score`，再运行一遍安装命令。如果开启了后台运行，再运行一次 `ruc-score autostart`，换成新版。
 
 **怎么彻底删除？**
-依次运行 `ruc-score autostart --off` 和 `pip uninstall ruc-score`，再删掉用户目录下的 `.ruc-score` 文件夹。
+
+- 桌面版：在 Windows 的「设置 → 应用」里卸载，它会问要不要把成绩和设置一起删掉。
+- 用 Python 安装的：依次运行 `ruc-score autostart --off` 和 `pip uninstall ruc-score`，再删掉用户目录下的 `.ruc-score` 文件夹。
 
 **查不了成绩怎么办？**
-先运行 `ruc-score doctor`，它会指出是网络、登录还是学校的接口出了问题。解决不了就[提交 issue](https://github.com/JackXing875/FxxkRUC/issues/new/choose)。
+在「设置」最下面点「诊断」，或者运行 `ruc-score doctor`，它会指出是网络、登录还是学校的接口出了问题。解决不了就[提交 issue](https://github.com/JackXing875/FxxkRUC/issues/new/choose)。
 
 ## 隐私
 
@@ -157,6 +201,7 @@ ruc-score autostart
 | `state.enc` | 成绩和登录状态，已加密。勾选过「记住密码」的话，密码也在里面 |
 | `key` | 解密用的密钥 |
 | `config.toml` | 设置。通知渠道的密钥是明文，不要发给别人 |
+| `webview`、`desktop.json` | 桌面版窗口的缓存，和窗口上次的位置 |
 
 密钥和数据放在一起，所以加密防的是误传和误同步，防不住能登录你这台电脑的人。面板默认只能从本机打开。更多细节和报告漏洞的方式见 [SECURITY.md](SECURITY.md)。
 
@@ -170,4 +215,4 @@ ruc-score autostart
 
 最早的版本参考了 [ruc-spider](https://github.com/Meteors27/ruc-spider)，在此致谢。
 
-代码以 [MIT 许可证](LICENSE) 发布。面板用的 [Poppins](https://github.com/itfoundry/Poppins) 字体遵循 [SIL 开源字体许可证](src/ruc_score/web/static/fonts/OFL.txt)。
+代码以 [MIT 许可证](LICENSE) 发布。面板用的 [Poppins](https://github.com/itfoundry/Poppins) 字体遵循 [SIL 开源字体许可证](src/ruc_score/web/static/fonts/OFL.txt)。安装程序里还带有 Python、WebView2 SDK 等组件，许可证在安装文件夹的 `LICENSES.txt` 里。

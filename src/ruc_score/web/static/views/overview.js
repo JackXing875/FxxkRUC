@@ -321,7 +321,7 @@ function steps(account, channels) {
       channels ? `已经设了${count(channels, '个')}。` : '微信、邮箱、钉钉、飞书都可以，发条测试看看收不收得到。',
       link('#/settings', '去设置'),
     ),
-    step(false, '剩下的等它查', '只要程序开着、电脑没睡眠，关掉网页也接着查，一出分就通知你。'),
+    step(false, '剩下的等它查', '只要程序开着、电脑没睡眠，关掉窗口也接着查，一出分就通知你。'),
   );
 }
 

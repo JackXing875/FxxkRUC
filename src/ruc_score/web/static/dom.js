@@ -120,11 +120,11 @@ export async function api(path, { method = 'GET', body } = {}) {
       body: body && JSON.stringify(body),
     });
   } catch {
-    throw new ApiError('连不上面板，它可能停了。停着就不查分，重新运行 ruc-score web 才会接着查', 'offline', 0);
+    throw new ApiError('连不上面板，它可能停了。停着就不查分，重新打开 RUC-Score 才会接着查', 'offline', 0);
   }
   const data = await response.json().catch(() => ({}));
   if (response.ok) return data;
-  throw new ApiError(data.error || '面板内部出错，运行 ruc-score doctor 看看是哪里的问题', data.code, response.status);
+  throw new ApiError(data.error || '面板内部出错，可以到「设置」最下面诊断一下', data.code, response.status);
 }
 
 /** 包装按钮的点击：执行期间再点不算数，失败时弹出原因。不用 disabled，那样键盘焦点会丢。 */

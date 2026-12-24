@@ -1,0 +1,26 @@
+# 打包 Windows 安装程序，再把安装、升级、卸载走一遍。由 ci.yml 和 release.yml 调用。
+name: 打包桌面版
+
+on:
+  workflow_call:
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: windows-latest
+    env:
+      PYTHONUTF8: "1" # 不然输出中文会出错
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v7
+        with:
+          python-version: "3.13"
+      - run: pip install --quiet --no-deps --only-binary :all: --require-hashes -r packaging/requirements.txt
+      - run: python packaging/build.py
+      - run: python packaging/smoke.py
+      - uses: actions/upload-artifact@v7
+        with:
+          name: windows
+          path: dist/RUC-Score-Setup.exe

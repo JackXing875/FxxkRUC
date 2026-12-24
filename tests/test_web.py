@@ -150,11 +150,11 @@ def test_when_a_token_is_needed(
 ) -> None:
     monkeypatch.setattr(web, "sys", SimpleNamespace(platform=platform))
     config.web.host = host
-    token = web._token(config)
+    token = web.token_for(config)
     assert (len(token) >= 20) == needed
-    assert web._token(config) == token, "生成之后要记住"
+    assert web.token_for(config) == token, "生成之后要记住"
     config.web.token = "mine"
-    assert web._token(config) == "mine", "自己设置的口令总是生效"
+    assert web.token_for(config) == "mine", "自己设置的口令总是生效"
 
 
 # ---- 登录 ----
@@ -671,6 +671,20 @@ def test_two_people_on_one_server(running: str, config: Config, tmp_path: Path) 
 def test_port_does_not_move_behind_a_proxy(running: str, config: Config, tmp_path: Path) -> None:
     with pytest.raises(ConfigError, match=f"无法监听端口 {config.web.port}"):
         web.serve(replace(config, home=tmp_path / "another"), open_browser=False)
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason="别的系统可以替换正在运行的程序")
+def test_stop_waits_until_the_process_has_ended() -> None:
+    """安装程序先让正在运行的退出，马上就要替换它的文件。"""
+    command = [sys.executable, "-m", "ruc_score", "web", "--no-browser", "--port", "0"]
+    process = subprocess.Popen(command, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    config = load_config()
+    assert web.wait_until_running(config)
+    with web._watching(web._running(config)["pid"]) as ended:
+        assert not ended()
+        assert web.stop(config)
+        assert ended()
+    assert process.wait(5) == 0
 
 
 @pytest.mark.skipif(sys.platform == "win32", reason="Windows 没有 SIGTERM")

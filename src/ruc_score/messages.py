@@ -104,12 +104,12 @@ def outage(reason: str, failures: int) -> Compose:
     )
 
 
-def monitoring_broken(reason: str) -> Compose:
+def monitoring_broken(reason: str, how: str) -> Compose:
     return lambda _: _message(
         "成绩监控出错了",
         [
             f"程序连续几次出错：{reason}",
-            "它会继续重试。请运行 `ruc-score doctor` 看看是哪里的问题。",
+            f"它会继续重试。请{how}，看看是哪里的问题。",
         ],
     )
 

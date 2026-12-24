@@ -17,11 +17,31 @@
 
 保存的密码只会提交给 `cas.ruc.edu.cn`。面板的接口不会返回它，日志里没有它，`ruc-score export-session` 导出的内容里也没有它。
 
+## 安装程序
+
+`RUC-Score-Setup.exe` 由 GitHub Actions 直接从这个仓库的代码打包，[过程](.github/workflows/windows.yml)公开可查，用到的组件都锁定了版本和哈希值。它没有代码签名证书，Windows 认不出是谁发布的，所以会提醒。请只从这个仓库的 [Releases](https://github.com/JackXing875/FxxkRUC/releases) 下载。
+
+想确认下载的文件没有被改过，可以算出它的 SHA-256，和发布页面上显示的对比：
+
+```powershell
+Get-FileHash RUC-Score-Setup.exe
+```
+
+装了 [GitHub CLI](https://cli.github.com/) 的话，还能核对它确实是这个仓库的 Actions 构建的：
+
+```
+gh attestation verify RUC-Score-Setup.exe --repo JackXing875/FxxkRUC
+```
+
+它只装在当前用户的目录里，不需要管理员权限，也不安装驱动和系统服务。
+
 ## 面板
 
 - 默认只监听 `127.0.0.1`，并检查请求的 Host，防止恶意网页通过 DNS 重绑定来访问。
 - 所有修改操作都要求带自定义请求头，别的网站发不出这样的请求。
 - 在 Linux 上（服务器常常多人共用），或者允许其他设备访问时，必须输入访问口令。面板本身是 HTTP，暴露到外网时一定要套上 HTTPS，见 [docs/server.md](docs/server.md)。
+- 桌面版的窗口里显示的就是这个面板，由 Windows 自带的 WebView2 打开。窗口只能打开面板自己的页面，别的链接都交给默认浏览器。WebView2 本身的更新由微软负责。
+- 点「检查更新」时会访问一次 `github.com`，看最新的版本号是多少。程序不会自己去查，也不会自动下载和安装。
 
 ## 登录链接
 

@@ -9,26 +9,39 @@ permissions:
   contents: read
 
 jobs:
+  windows:
+    uses: ./.github/workflows/windows.yml
+
   github:
+    needs: windows
     runs-on: ubuntu-latest
     permissions:
       contents: write
+      id-token: write # 这一项和下一项用来证明文件是在这里构建的
+      attestations: write
     steps:
       - uses: actions/checkout@v7
+      - name: 核对版本号，取出这一版的更新日志
+        run: bash scripts/release-notes.sh "$GITHUB_REF_NAME" >notes.md
       - uses: actions/setup-python@v7
         with:
           python-version: "3.13"
       - run: pip install --quiet build
       - run: python -m build
-      - name: 核对版本号，取出这一版的更新日志
-        run: bash scripts/release-notes.sh "$GITHUB_REF_NAME" >notes.md
-      - run: gh release create "$GITHUB_REF_NAME" dist/* --verify-tag --title "$GITHUB_REF_NAME" --notes-file notes.md
-        env:
-          GH_TOKEN: ${{ github.token }}
-      - uses: actions/upload-artifact@v7
+      - uses: actions/upload-artifact@v7 # 发布到 PyPI 时用，不含安装程序
         with:
           name: dist
           path: dist/
+      - uses: actions/download-artifact@v8
+        with:
+          name: windows
+          path: dist/
+      - uses: actions/attest@v4
+        with:
+          subject-path: dist/*
+      - run: gh release create "$GITHUB_REF_NAME" dist/* --verify-tag --title "$GITHUB_REF_NAME" --notes-file notes.md
+        env:
+          GH_TOKEN: ${{ github.token }}
 
   pypi:
     if: vars.PUBLISH_TO_PYPI == 'true'

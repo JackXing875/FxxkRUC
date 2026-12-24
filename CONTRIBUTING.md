@@ -17,9 +17,11 @@ python -m pip install --upgrade pip
 pip install --editable . --group dev
 ```
 
+要改桌面版的话，在 Windows 上把上面最后一行换成 `pip install --editable ".[desktop]" --group dev`。
+
 开发时不需要学校的账号：
 
-- `ruc-score web --demo` 用虚构的数据打开面板。
+- `ruc-score web --demo` 用虚构的数据打开面板，`ruc-score app --demo` 打开桌面版。
 - 测试访问的是 [tests/fake_ruc.py](tests/fake_ruc.py)，一个假的学校服务器，登录和查询的行为照着真的写。
 
 ## 提交之前
@@ -44,6 +46,8 @@ mypy
 | `src/ruc_score/notify/`、`messages.py` | 通知渠道；通知的内容 |
 | `src/ruc_score/storage.py` | 加密的状态文件 |
 | `src/ruc_score/web/` | 面板。`static/` 里的文件由浏览器直接加载，没有构建步骤 |
+| `src/ruc_score/desktop/` | 桌面版的窗口和任务栏图标。窗口里显示的就是面板，所以界面只写一份 |
+| `packaging/` | 把桌面版打包成 Windows 安装程序 |
 
 ## 常见的改动
 
@@ -51,7 +55,21 @@ mypy
 
 **学校的网站又改版了**：先运行 `ruc-score doctor`，看是哪一项失败。接口地址变了，程序会自己去学校的接口表里找；登录页或返回的数据变了，就对照 [docs/api.md](docs/api.md) 修改 `client/`，并同步修改 `tests/fake_ruc.py`。
 
-**支持 macOS**：开机自启（`autostart.py`）和桌面通知（`notify/desktop.py`）已经写了 macOS 的做法，但没有在真的 Mac 上试过。先在 [ci.yml](.github/workflows/ci.yml) 的测试矩阵里加回 `macos-latest`，再在 Mac 上照着 README 走一遍。
+**支持 macOS**：开机自启（`autostart.py`）和桌面通知（`notify/desktop.py`）已经写了 macOS 的做法，但没有在真的 Mac 上试过。先在 [ci.yml](.github/workflows/ci.yml) 的测试矩阵里加回 `macos-latest`，再在 Mac 上照着 README 走一遍。桌面版的界面只写了 Windows 的（`desktop/winforms.py`），Mac 上要另写一个同样用法的 `Ui`。
+
+**换图标**：图标是 [packaging/icons.py](packaging/icons.py) 画的。改完运行它（需要 Pillow），网页、程序、托盘和安装界面用的图会一起更新。
+
+## 打包桌面版
+
+推送之后，GitHub Actions 会打包一份，在那次运行的页面最下面可以下载。要在自己的电脑上打包，需要 Windows、Python 3.13 和 [Inno Setup](https://jrsoftware.org/isdl.php) 6.7 以上，最好用一个新的虚拟环境：
+
+```
+pip install --no-deps --require-hashes -r packaging/requirements.txt
+python packaging/build.py
+python packaging/smoke.py
+```
+
+`build.py` 生成 `dist/RUC-Score-Setup.exe`，`smoke.py` 把安装、升级和卸载走一遍。改了 `pyproject.toml` 里的依赖，要重新锁定打包用的版本，命令写在 [packaging/requirements.in](packaging/requirements.in) 里。
 
 ## 几条原则
 
@@ -66,6 +84,6 @@ mypy
 以下由维护者操作。第一次发布之前，先在仓库的 Settings 里打开 Private vulnerability reporting，[SECURITY.md](SECURITY.md) 里说的上报入口才会出现。
 
 1. 修改 `src/ruc_score/__init__.py` 里的版本号，在 [CHANGELOG.md](CHANGELOG.md) 里写好这一版的内容。
-2. 推送同名的标签，例如 `v2.0.1`。[release.yml](.github/workflows/release.yml) 会构建安装包，发布到 GitHub Releases。
+2. 推送同名的标签，例如 `v2.1.1`。[release.yml](.github/workflows/release.yml) 会打包桌面版和 Python 包，发布到 GitHub Releases。README 里的下载链接总是指向最新的一版，不用改。
 
 想同时发布到 PyPI，先做一次设置：在 PyPI 上把这个仓库添加为 Trusted Publisher（工作流填 `release.yml`，环境填 `pypi`），再在仓库的 Settings → Secrets and variables → Actions → Variables 里添加 `PUBLISH_TO_PYPI`，值为 `true`。
