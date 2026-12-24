@@ -27,7 +27,7 @@
 Get-FileHash RUC-Score-Setup.exe
 ```
 
-装了 [GitHub CLI](https://cli.github.com/) 的话，还能核对它确实是这个仓库的 Actions 构建的：
+装了 [GitHub CLI](https://cli.github.com/) 2.49 或更新的版本，还能核对它确实是这个仓库的 Actions 构建的：
 
 ```
 gh attestation verify RUC-Score-Setup.exe --repo JackXing875/FxxkRUC
