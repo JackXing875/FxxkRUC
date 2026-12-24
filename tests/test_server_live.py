@@ -148,10 +148,12 @@ def test_from_start_to_end(
         assert session and session.token == "", "登录跟着走了，这边不留"
         assert admin.sh(f"stat -c %a {HOME}/.local/share/ruc-score/data") == "700"
 
-        # 电脑关了，它自己也会选课
+        # 电脑关了，它自己也会选课。意外退出了会自动重新启动，一启动就看一次名额，不用等：
+        # 夜里要隔 10 分钟才看
         computer.turn_off()
         ruc.center.free("史学概论")
         ruc.rows[1] = course("操作系统", "88", jd=3.7)
+        admin.sh("pkill -KILL -u ruc-score -f ruc_score.remote.agent")
         until(lambda: ruc.center.submitted == ["史学概论"], 60)
         computer.turn_on()
         until(lambda: computer.where() == "there ok", 60)
