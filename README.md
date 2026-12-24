@@ -21,10 +21,12 @@
   <a href="LICENSE"><img src="https://img.shields.io/github/license/JackXing875/FxxkRUC" alt="MIT 许可证"></a>
 </p>
 
-<picture>
-  <source media="(prefers-color-scheme: dark)" srcset="docs/images/window-dark.png">
-  <img src="docs/images/window-light.png" alt="Windows 上的窗口：最上面写着「出分了，还差三门」，下面是新出的史料研读 89 分，右边是总绩点和排名，再往下是这学期其他的课">
-</picture>
+<p>
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="docs/images/window-dark.png">
+    <img src="docs/images/window-light.png" alt="Windows 上的窗口：最上面写着「出分了，还差三门」，下面是新出的史料研读 89 分，右边是总绩点和排名，再往下是这学期其他的课">
+  </picture>
+</p>
 
 2026 年暑假，学校把微人大换成了数智人大，旧版脚本因此失效。从 2.0 开始，针对新系统重写。
 
