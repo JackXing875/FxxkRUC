@@ -21,11 +21,8 @@ def grades_changed(changes: list[Change], before: Snapshot, after: Snapshot) -> 
     def compose(detail: str) -> Message:
         title = _headline(changes, detail)
         if detail == "minimal":
-            lines = ["登录教务系统查看详情。"]
-            return _message(title, lines, url=SCORE_PAGE, urgent=True, tone="news")
+            return _message(title, ["登录教务系统查看详情。"], url=SCORE_PAGE, urgent=True)
         full = detail == "full"
-        # 只有撤回和不及格时不铺红；没写分数的通知照样铺，免得颜色泄露了没及格
-        worth_red = any(not _withdrawn(c) and (not full or not c.course.failed) for c in changes)
         lines = [line for change in changes for line in describe_change(change, full)]
         facts = _facts(before, after) if full else []
         return _message(
@@ -33,7 +30,6 @@ def grades_changed(changes: list[Change], before: Snapshot, after: Snapshot) -> 
             lines + ([""] + [f"{label}：{value}" for label, value in facts] if facts else []),
             url=SCORE_PAGE,
             urgent=True,
-            tone="news" if worth_red else "plain",
             changes=[_change_view(change, full) for change in changes],
             facts=facts,
         )
@@ -70,7 +66,6 @@ def login_needed(link: str, image: bytes, minutes: float) -> Compose:
         url=link,
         urgent=True,
         image=image,
-        tone="stop",
     )
 
 
@@ -79,7 +74,6 @@ def login_expired_hint(how: str) -> Compose:
         "需要重新登录教务系统",
         ["教务系统的登录已过期，暂时无法查分。", how],
         urgent=True,
-        tone="stop",
     )
 
 
@@ -176,6 +170,14 @@ def _edit(field: FieldChange) -> str:
 def _score_text(course: Course) -> str:
     if not course.score:
         return "总评未公布"
+    notes = _score_notes(course)
+    return course.score + (f"（{'，'.join(notes)}）" if notes else "")
+
+
+def _score_notes(course: Course) -> list[str]:
+    """分数旁边要说的：等级、绩点、学分，还有重修、缓考这样的标志。"""
+    if not course.score:
+        return []
     notes = [letter(course.score)]
     if course.point is not None:
         notes.append(f"绩点 {format_point(course.point)}")
@@ -183,8 +185,7 @@ def _score_text(course: Course) -> str:
         notes.append(f"{course.credit:g} 学分")
     if course.flag and course.flag not in {"正常", "初修"}:
         notes.append(course.flag)
-    notes = [note for note in notes if note]
-    return course.score + (f"（{'，'.join(notes)}）" if notes else "")
+    return [note for note in notes if note]
 
 
 def _facts(before: Snapshot, after: Snapshot) -> list[tuple[str, str]]:
@@ -202,14 +203,15 @@ def _facts(before: Snapshot, after: Snapshot) -> list[tuple[str, str]]:
 
 def _change_view(change: Change, full: bool) -> dict[str, Any]:
     course = change.course
+    meta = [short_name(course.semester), course.teacher]
+    if full:
+        meta = [*_score_notes(course), *meta]
     return {
         "kind": change.kind,
         "name": course.name,
-        "meta": "，".join(filter(None, (short_name(course.semester), course.teacher))),
+        "meta": "，".join(filter(None, meta)),
         "score": course.score if full else "",
-        "note": _score_text(course).partition("（")[2].rstrip("）")
-        if full and course.score
-        else "",
+        "failed": course.failed,
         "items": list(course.items.items()) if full else [],
         "fields": list(change.fields) if full and change.kind == "changed" else [],
     }
@@ -226,7 +228,6 @@ def _message(
     url: str = "",
     urgent: bool = False,
     image: bytes = b"",
-    tone: str = "plain",
     changes: list[dict[str, Any]] | None = None,
     facts: list[tuple[str, str]] | None = None,
 ) -> Message:
@@ -237,7 +238,6 @@ def _message(
         markdown=markdown or "\n\n".join(line for line in lines if line),
         html=_template().render(
             title=title,
-            tone=tone,
             lines=[] if changes else [line for line in plain if line != url],
             changes=changes or [],
             facts=facts or [],

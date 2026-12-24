@@ -1,5 +1,5 @@
-import { figure, sized, vertical } from '../board.js';
 import { distribution, trend } from '../charts.js';
+import { badge, courseTable, pair, termName } from '../courses.js';
 import { busy, clauses, count, fixed, gradePoint, h, plain, since, slot, when } from '../dom.js';
 
 const SCORE_PAGE = 'https://jw.ruc.edu.cn/Njw2017/index.html#/student/course-score-search/';
@@ -8,23 +8,28 @@ const LOG_SHOWN = 8;
 let expanded = false; // 动态是否全部展开，切换页面后仍然保留
 
 export default function overview(root, actions) {
-  const lead = slot(root, { class: 'lead' });
-  const board = slot(root, { class: 'field' });
-  const notes = slot(root, { class: 'notes' });
-  const lower = h('div', { class: 'lower' });
-  root.append(lower);
-  const charts = slot(lower, { class: 'charts' });
-  const log = slot(lower, { class: 'log' });
+  const top = h('div', { class: 'top' });
+  root.append(top);
+  const status = slot(top);
+  const news = slot(top, { class: 'news' });
+  const totals = slot(top, { class: 'totals' });
+  const notes = slot(root, { class: 'notes asides' });
+  const courses = slot(root);
+  const charts = slot(root, { class: 'charts section' });
+  const log = slot(root, { class: 'log section' });
 
   return function render(state) {
     const { account, demo, grades, history, monitor, scale } = state;
-    const news = unseen(history);
+    const changes = unseen(history);
     const before = history.findLast((entry) => entry.unseen)?.gpa_before;
     const term = currentTerm(grades);
+    const fresh = new Set(changes.map((one) => one.course.id));
 
-    lead([account?.id, monitor, news, term, before, grades?.gpa], () => headline(state, news, term, before, actions));
-    board([account?.id, monitor.channels, news, grades, before], () =>
-      grades?.courses.length ? fullBoard(news, term, grades, before) : steps(account, monitor.channels));
+    status([account?.id, monitor, changes, term], () => headline(state, changes, term, actions));
+    // 日期也要比：过了零点，「16:42」得改成「昨天 16:42」
+    const today = new Date().toDateString();
+    news([changes, term?.name, today], () => changes.length > 0 && h('ol', null, changes.map((one) => newsItem(one, term))));
+    totals([grades, before], () => grades?.courses.length > 0 && totalsCard(grades, before));
     notes([account?.id, demo, monitor.channels, monitor.undelivered, grades?.evaluation_pending], () => [
       grades?.evaluation_pending &&
         note('有课没评教', '成绩被教务系统藏起来了。', link(SCORE_PAGE, '去评教')),
@@ -34,29 +39,22 @@ export default function overview(root, actions) {
         note('还没设置通知', '出分只会显示在这里。', link('#/settings', '设置通知')),
       demo && note('这是演示', '数据都是虚构的，点「立即检查」看看出分时的样子。'),
     ]);
+    courses([account?.id, monitor.channels, changes, grades], () =>
+      grades?.courses.length ? termSection(term, fresh) : steps(account, monitor.channels));
     const released = grades?.courses.filter((course) => course.score) ?? [];
-    const fresh = { ids: new Set(news.map((one) => one.course.id)), name: news.every((one) => kindOf(one) === 'scored') ? '新出的' : '有更新的' };
-    charts([grades?.semesters, released, news], () => [
-      grades?.semesters.filter((one) => one.gpa != null).length > 1 && trend(grades.semesters, scale),
-      released.some((course) => course.letter) && distribution(released, scale, fresh),
-    ]);
+    const named = { ids: fresh, name: changes.every((one) => kindOf(one) === 'scored') ? '新出的' : '有更新的' };
+    // 第一个学期的课上面都列着，还用不着画图
+    const enough = grades?.semesters.filter((one) => one.gpa != null).length > 1;
+    charts([grades?.semesters, released, changes], () =>
+      enough && [trend(grades.semesters, scale), released.some((course) => course.letter) && distribution(released, scale, named)]);
     const expand = () => {
       expanded = true;
       showLog();
-      lower.querySelector(`.log > ol > :nth-child(${LOG_SHOWN + 1})`).focus();
+      root.querySelector(`.log > ol > :nth-child(${LOG_SHOWN + 1})`).focus();
     };
-    // 日期也要比：过了零点，「16:42」得改成「昨天 16:42」
-    const showLog = () => log([grades && history, expanded, new Date().toDateString()], () => grades && timeline(history, expand));
+    const showLog = () => log([grades && history, expanded, today], () => grades && timeline(history, expand));
     showLog();
-    lower.hidden = !grades;
   };
-}
-
-/** 页面的底色：news 铺红，stop 是墨色，等人登录；空的是平常。 */
-export function mood({ account, history, monitor }) {
-  const news = unseen(history);
-  if (news.some(worthRed)) return 'news';
-  return needsLogin(account, monitor) && !news.length ? 'stop' : '';
 }
 
 /** 念给读屏软件听的：「史料研读出分了，89。还差三门。」 */
@@ -86,13 +84,13 @@ const needsLogin = (account, { activity, status }) =>
 /** 「有一门」「两门」，后面接说明。 */
 const some = (number) => (number > 1 ? '' : '有') + count(number);
 
-/** 变动的种类，按好消息在前的顺序。title 是全是这一种时的标题，word 用来数「一门出分，一门改分」。 */
+/** 变动的种类，按好消息在前的顺序。title 是全是这一种时的标题，word 用来数「一门出分，一门改分」，tag 是标签。 */
 const KINDS = {
-  scored: { title: (n) => (n > 1 ? `${count(n)}出分了` : '出分了'), word: '出分' },
-  rescored: { title: (n) => `${some(n)}改分了`, word: '改分' },
-  edited: { title: (n) => `${some(n)}课信息变了`, word: '有变动' },
-  parts: { title: (n) => `出了${count(n)}的分项成绩`, word: '只出了分项' },
-  removed: { title: (n) => `${some(n)}成绩被撤回`, word: '被撤回' },
+  scored: { title: (n) => (n > 1 ? `${count(n)}出分了` : '出分了'), word: '出分', tag: '出分' },
+  rescored: { title: (n) => `${some(n)}改分了`, word: '改分', tag: '改分' },
+  edited: { title: (n) => `${some(n)}课信息变了`, word: '有变动', tag: '变动' },
+  parts: { title: (n) => `出了${count(n)}的分项成绩`, word: '只出了分项', tag: '分项' },
+  removed: { title: (n) => `${some(n)}成绩被撤回`, word: '被撤回', tag: '撤回' },
 };
 
 const finalOf = (fields) => fields.find((field) => field.label === '最终成绩');
@@ -105,13 +103,13 @@ function kindOf({ course, fields, kind }) {
   return final ? 'rescored' : 'edited';
 }
 
-/** 只有不及格或者撤回的时候，不铺红。 */
-const worthRed = (change) => kindOf(change) !== 'removed' && !change.course.failed;
+const isGood = (change) => kindOf(change) !== 'removed' && !change.course.failed;
 
 /** 每门课只留最近的一条；不及格和撤回的排在最后。出分、改分以后又补了分项的，还是当成出分、改分。 */
 export function unseen(history) {
   const latest = new Map();
-  for (const change of history.filter((entry) => entry.unseen).flatMap((entry) => entry.changes)) {
+  const changes = history.filter((entry) => entry.unseen).flatMap(({ at, changes }) => changes.map((one) => ({ ...one, at })));
+  for (const change of changes) {
     const { id } = change.course;
     const newer = latest.get(id);
     if (!newer) latest.set(id, change);
@@ -120,7 +118,7 @@ export function unseen(history) {
     }
   }
   const order = Object.keys(KINDS);
-  const rank = (change) => (worthRed(change) ? order.indexOf(kindOf(change)) : order.length);
+  const rank = (change) => (isGood(change) ? order.indexOf(kindOf(change)) : order.length);
   return [...latest.values()].sort((a, b) => rank(a) - rank(b));
 }
 
@@ -136,7 +134,7 @@ const remaining = (term) => (!term ? '' : term.pending ? `，还差${count(term.
 
 // ---- 一句话说清现状 ----
 
-function headline({ account, grades, monitor }, news, term, before, actions) {
+function headline({ account, monitor }, news, term, actions) {
   const { active, activity, status } = monitor;
   const checking = activity === 'checking';
   const problem = ['busy', 'unreachable'].includes(status) && monitor.problem;
@@ -147,11 +145,12 @@ function headline({ account, grades, monitor }, news, term, before, actions) {
   const login = (text) => h('button', { id: 'login', class: main, onclick: actions.login }, text);
   const check = h(
     'button',
-    { id: 'check', class: main, 'aria-disabled': checking && 'true', onclick: busy(actions.check) },
+    { id: 'check', 'aria-disabled': checking && 'true', onclick: busy(actions.check) },
     checking ? '正在检查' : '立即检查',
   );
   const say = (title, detail, button) => [
-    h('div', null, h('h1', { tabindex: -1 }, clauses(title)), h('p', null, clauses(gpaLine(before, grades?.gpa), detail))),
+    h('h1', { tabindex: -1 }, clauses(title)),
+    h('p', { class: 'sub' }, clauses(detail)),
     h(
       'div',
       { class: 'row' },
@@ -219,128 +218,58 @@ function breakdown(news) {
   return groups.length > 1 && `${groups.map(([number, word]) => count(number) + word).join('，')}。`;
 }
 
-/** 手机上总绩点排在课程后面，第一屏看不到，所以在标题下面先说一句。 */
-function gpaLine(before, gpa) {
-  if (gpa == null) return null;
-  const [old, now] = [fixed(before ?? gpa), fixed(gpa)];
-  return h('b', { class: 'moved' }, before == null ? `总绩点 ${now}。` : old === now ? `总绩点还是 ${now}。` : `总绩点 ${old} → ${now}。`);
-}
+// ---- 新成绩 ----
 
-// ---- 榜 ----
-
-function fullBoard(news, term, grades, before) {
-  const fresh = new Set(news.map((one) => one.course.id));
-  const rest = (term?.courses ?? []).filter((course) => !fresh.has(course.id));
-  const board = h(
-    'ol',
-    { class: 'board', 'data-news': news.length },
-    !news.length && term && h('li', { class: 'title' }, h('h2', { class: 'upright' }, vertical(fullName(term)))),
-    news.map((one) => wide(one, term)),
-    [...rest.filter((c) => c.score), ...rest.filter((c) => !c.score)].map((course) => narrow(course, term)),
-    total(grades, before),
-  );
-  // 手机上一排最多放五列，多了就均匀分成几排
-  board.style.setProperty('--tier', Math.ceil(rest.length / Math.ceil(rest.length / 5)) || 1);
-  return board;
-}
-
-/** 还没有成绩时，榜上写着要做的三件事，做完一件淡下去一件。 */
-function steps(account, channels) {
-  const step = (done, title, text, action) =>
-    h('li', { class: done ? 'done' : '' }, h('h2', { class: 'upright' }, title), h('p', null, h('span', null, text), action));
-  return h(
-    'ol',
-    { class: 'board steps' },
-    step(account, '微信扫码登录', [account && '已经登录。', '成绩和登录信息加密存在你自己的设备上。']),
-    step(
-      channels,
-      '选好通知渠道',
-      channels ? clauses(`已经设了${count(channels, '个')}。`) : '微信、邮箱、钉钉、飞书都可以，发条测试看看收不收得到。',
-      link('#/settings', '去设置'),
-    ),
-    step(false, '剩下的等它查', '只要程序开着、电脑没睡眠，关掉网页也接着查，一出分就通知你。'),
-  );
-}
-
-/** 竖着写学期，年份用汉字：「26 秋」→「二〇二六年秋季学期」。认不出的照原样。 */
-function fullName({ name: raw, short }) {
-  const [, year, season] = short.match(/^(\d\d) ([春夏秋])$/) ?? [];
-  return year ? `二〇${[...year].map((digit) => '〇一二三四五六七八九'[digit]).join('')}年${season}季学期` : raw;
-}
-
-/** 没看过的：占一大列，分数是整页最大的字。不及格和撤回的不放大。 */
-function wide(change, term) {
-  const { course, fields } = change;
+/** 左边写什么时候、出分还是改分，中间是课，右边是分数。 */
+function newsItem(change, term) {
+  const { at, course, fields } = change;
   const kind = kindOf(change);
   const gone = kind === 'removed';
-  const items = Object.entries(course.items);
   const edits = editsOf(change);
   const old = finalOf(edits);
   const point = old && edits.find((field) => field.label === '绩点');
   const others = edits.filter((field) => field !== old && field !== point);
-  const score = course.score || (gone && finalOf(fields)?.old);
-  const where = [course.semester !== term?.name && course.term, course.teacher].filter(Boolean).join('，');
-  const column = h(
-    'li',
-    { class: 'wide' },
-    h(
-      'article',
-      { class: gone ? 'gone' : course.failed ? 'low' : '' },
-      h('h2', { class: 'upright' }, vertical(course.name)),
-      score
-        ? h('div', { class: 'mark' }, figure(score, gone ? { tag: 's', hollow: true } : {}))
-        : h('div', { class: 'mark parts' }, items.map(([label, value]) => h('p', null, label, figure(value, { hollow: true })))),
-      h(
-        'div',
-        { class: 'info' },
-        old && h('p', null, h('span', { class: 'clause' }, '原来', h('s', null, old.old), point?.old && '，'), point?.old && clauses(`绩点\u00a0${point.old}`)),
-        h('p', null, clauses(gone ? '已撤回' : score ? gradeNote(course) : '总评还没出')),
-        h('p', null, others.length ? others.map(fieldChange) : score && items.map(pair)),
-        h('p', null, clauses(where)),
-      ),
-    ),
-  );
-  return sized(column, course.name);
-}
-
-function narrow(course, term) {
-  const column = h(
-    'li',
-    { class: course.score ? '' : 'blank' },
-    h('h3', { class: 'upright' }, vertical(course.name)),
-    course.score
-      ? h('p', null, figure(course.score), h('span', null, course.letter))
-      : h('p', null, Object.entries(course.items).map(pair), course.semester !== term.name && h('span', null, course.term), h('span', null, '待公布')),
-  );
-  return sized(column, course.name);
-}
-
-function total({ gpa, average, credits, rank, semesters }, before) {
-  const row = (label, value) => h('div', null, h('dt', null, label), h('dd', null, value));
+  const facts = [
+    gone ? '已撤回' : course.score ? gradeNote(course) : '总评还没出',
+    course.semester !== term?.name && course.term,
+    course.teacher,
+  ];
   return h(
     'li',
-    { class: 'total' },
+    { class: isGood(change) ? '' : 'plain' },
+    h('p', null, badge(KINDS[kind].tag), timeOf(at)),
     h(
-      'article',
+      'div',
       null,
-      h('h3', { class: 'upright' }, '总绩点'),
-      h(
-        'div',
-        { class: 'mark' },
-        gpa == null
-          ? h('p', null, credits > 0 ? '出分的课都不算绩点' : '还没有出分')
-          : [figure(fixed(gpa)), h('p', null, before == null ? compared(semesters, gpa) : moved(before, gpa))],
-      ),
-      h(
-        'dl',
-        null,
-        row('加权平均分', fixed(average, 1)),
-        row('已出分学分', plain(credits)),
-        rank?.major && row('专业排名', rank.major),
-        rank?.group && row('班级排名', rank.group),
-      ),
+      h('h2', null, course.name),
+      h('p', null, clauses(facts.filter(Boolean).join('，'))),
+      old && h('p', null, clauses(`原来\u00a0${old.old || '没有'}`, point?.old && `，绩点\u00a0${point.old}`)),
+      !gone && h('p', null, others.length ? others.map(fieldChange) : Object.entries(course.items).map(pair)),
     ),
+    h('strong', null, gone ? h('s', null, course.score || finalOf(fields)?.old) : course.score),
   );
+}
+
+const timeOf = (at) => h('time', { datetime: new Date(at * 1000).toISOString() }, when(at));
+
+// ---- 总绩点 ----
+
+function totalsCard({ gpa, average, credits, rank, semesters }, before) {
+  const row = (label, value) => h('div', null, h('dt', null, label), h('dd', null, value));
+  const change = gpa != null && (before == null ? compared(semesters, gpa) : moved(before, gpa));
+  return [
+    h('h2', null, '总绩点'),
+    gpa == null ? h('p', null, credits > 0 ? '出分的课都不算绩点' : '还没有出分') : h('strong', null, fixed(gpa)),
+    change && h('p', null, change),
+    h(
+      'dl',
+      null,
+      row('加权平均分', fixed(average, 1)),
+      row('已出学分', plain(credits)),
+      rank?.major && row('专业排名', rank.major),
+      rank?.group && row('班级排名', rank.group),
+    ),
+  ];
 }
 
 const moved = (before, gpa) => (fixed(before) === fixed(gpa) ? '和之前一样' : `之前是 ${fixed(before)}`);
@@ -352,24 +281,57 @@ function compared(semesters, gpa) {
   return Math.abs(delta) < 0.005 ? '和上学期末一样' : `比上学期末${delta > 0 ? '高' : '低'} ${Math.abs(delta).toFixed(2)}`;
 }
 
+// ---- 这学期 ----
+
+/** 没看过的已经写在最上面，这里列其余的，出了分的在前。 */
+function termSection(term, fresh) {
+  const rest = term.courses.filter((course) => !fresh.has(course.id));
+  if (!rest.length) return null;
+  const sorted = [...rest.filter((course) => course.score), ...rest.filter((course) => !course.score)];
+  return h(
+    'section',
+    { class: 'section' },
+    heading(rest.length < term.courses.length ? '这学期其他的课' : termName(term.short), link('#/transcript', '全部成绩 →')),
+    courseTable(sorted, { withTerm: (course) => course.semester !== term.name }),
+  );
+}
+
+const heading = (title, action) => h('div', { class: 'heading' }, h('h2', null, title), action);
+
+/** 还没有成绩时，写着要做的三件事，做完一件淡下去一件。 */
+function steps(account, channels) {
+  const step = (done, title, text, action) =>
+    h('li', { class: done ? 'done' : '' }, h('h3', null, title), h('p', null, h('span', null, text), action));
+  return h(
+    'ol',
+    { class: 'asides section' },
+    step(account, '微信扫码登录', [account && '已经登录。', '成绩和登录信息加密存在你自己的设备上。']),
+    step(
+      channels,
+      '选好通知渠道',
+      channels ? `已经设了${count(channels, '个')}。` : '微信、邮箱、钉钉、飞书都可以，发条测试看看收不收得到。',
+      link('#/settings', '去设置'),
+    ),
+    step(false, '剩下的等它查', '只要程序开着、电脑没睡眠，关掉网页也接着查，一出分就通知你。'),
+  );
+}
+
 const gradeNote = ({ letter, point, credit }) =>
   [point === 0 && '不及格', letter, point != null && `绩点\u00a0${gradePoint(point)}`, credit && `${plain(credit)}\u00a0学分`]
     .filter(Boolean)
     .join('，');
 
-const pair = ([label, value]) => h('span', null, label, h('b', null, value));
-
 /** 改了哪些地方。刚出分的不算，本来就都是新的。 */
 const editsOf = (change) => (['rescored', 'edited'].includes(kindOf(change)) ? change.fields : []);
 
-const fieldChange = ({ label, old, new: now }) => h('span', null, label, old && h('s', null, old), h('b', null, now || '无'));
+const fieldChange = ({ label, old, new: now }) => h('span', { class: 'pair' }, label, old && h('s', null, old), h('b', null, now || '无'));
 
 // ---- 动态 ----
 
 function timeline(history, expand) {
   const more = expanded ? 0 : history.length - LOG_SHOWN;
   return [
-    h('h2', null, '动态'),
+    heading('动态'),
     history.length
       ? h('ol', null, history.slice(0, expanded ? undefined : LOG_SHOWN).map(entryItem))
       : h('p', { class: 'hint' }, clauses('还没有变动。以后每次出分、改分都会记在这里。')),
@@ -377,29 +339,29 @@ function timeline(history, expand) {
   ];
 }
 
-function entryItem({ at, changes, gpa_before: before, gpa_after: after, unseen: fresh }) {
+function entryItem({ at, changes, gpa_before: before, gpa_after: after }) {
   const shifted = before != null && after != null && fixed(before) !== fixed(after);
   return h(
     'li',
-    { class: fresh ? 'fresh' : '', tabindex: -1 },
-    h('p', { class: 'when' }, h('time', { datetime: new Date(at * 1000).toISOString() }, when(at)), fresh && h('b', null, '新')),
+    { tabindex: -1 },
+    timeOf(at),
     h('ul', null, changes.map(changeLine)),
-    shifted && h('p', { class: 'shift' }, `总绩点 ${fixed(before)} → ${fixed(after)}`),
+    shifted && h('p', null, `总绩点 ${fixed(before)} → ${fixed(after)}`),
   );
 }
 
-/** 名字、分数、别的变化各占一格，从上往下扫就行。 */
 function changeLine(change) {
   const { course, fields } = change;
   const kind = kindOf(change);
   const final = finalOf(fields);
   const others = editsOf(change).filter((field) => field !== final);
   const old = kind === 'removed' ? course.score || final?.old : kind === 'rescored' && final.old;
+  const details = kind === 'parts' ? Object.entries(course.items).map(pair) : others.map(fieldChange);
   return h(
     'li',
     null,
     h('h3', null, course.name),
-    h('p', { class: 'grade' }, old && h('s', null, old), kind === 'removed' ? '撤回' : h('strong', null, course.score)),
-    h('p', { class: 'hint' }, kind === 'parts' ? Object.entries(course.items).map(pair) : others.map(fieldChange)),
+    kind !== 'parts' && h('p', null, old && h('s', null, old), kind === 'removed' ? '撤回' : h('b', null, course.score)),
+    details.length > 0 && h('p', null, details),
   );
 }

@@ -33,6 +33,7 @@ def create_app(panel: Panel) -> Flask:
         ("text/javascript", ".js"),
         ("text/css", ".css"),
         ("image/svg+xml", ".svg"),
+        ("font/woff2", ".woff2"),
     ):
         mimetypes.add_type(kind, suffix)
 

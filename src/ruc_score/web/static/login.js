@@ -10,18 +10,14 @@ export function openLogin(account, onDone) {
   const dialog = h(
     'dialog',
     { class: 'login', 'aria-label': '登录教务系统' },
-    h('h2', { class: 'upright' }, account ? '重新登录教务系统' : '登录教务系统'),
     h(
-      'div',
+      'header',
       null,
-      h(
-        'header',
-        null,
-        choice('登录方式', [['wechat', '微信'], ['password', '密码']], 'wechat', show),
-        h('button', { type: 'button', class: 'quiet', onclick: () => dialog.close() }, '关闭'),
-      ),
-      body,
+      h('h2', null, account ? '重新登录教务系统' : '登录教务系统'),
+      h('button', { type: 'button', class: 'quiet', onclick: () => dialog.close() }, '关闭'),
     ),
+    choice('登录方式', [['wechat', '微信'], ['password', '密码']], 'wechat', show),
+    body,
   );
   dialog.addEventListener('close', () => {
     clearTimeout(timer);

@@ -1,17 +1,19 @@
 import { api, h, slot, tell, toast, when } from './dom.js';
 import { openLogin } from './login.js';
-import overview, { announcement, mood, unseen } from './views/overview.js';
+import overview, { announcement, unseen } from './views/overview.js';
 import settings from './views/settings.js';
 import simulator from './views/simulator.js';
 import transcript from './views/transcript.js';
 
 const VIEWS = { '': overview, transcript, simulator, settings };
 const main = document.getElementById('view');
-const account = slot(document.getElementById('account'));
+const corner = document.getElementById('account');
+const account = slot(corner);
 const icon = document.getElementById('icon');
 const offline = document.getElementById('offline');
 const spoken = document.getElementById('spoken');
 const unread = document.getElementById('unread');
+const version = document.getElementById('version');
 
 let state;
 let loadedAt;
@@ -77,54 +79,29 @@ function announce() {
 
 // ---- 页面 ----
 
-/** 红榜出现时从上往下展开，收起时卷上去；只在这两个时刻动，轮询和切换页面都不会触发。 */
 function draw() {
-  const page = document.documentElement;
-  const [before, after] = [document.body.dataset.mood, moodNow()];
-  const still = matchMedia('(prefers-reduced-motion: reduce)').matches;
-  if (before === after || ![before, after].includes('news') || !document.startViewTransition || still) return paint();
-  page.dataset.roll = after === 'news' ? 'down' : 'up';
-  const change = document.startViewTransition(paint);
-  change.ready.catch(() => {}); // 页面在后台时浏览器会跳过动画，不算出错
-  // 动画期间页面本身点不到：点一下就直接播完，再把这一下交给点到的按钮
-  const pass = ({ clientX, clientY, target }) => {
-    if (target !== page) return;
-    change.skipTransition();
-    document.elementFromPoint(clientX, clientY)?.closest('a, button')?.click();
-  };
-  window.addEventListener('click', pass);
-  change.finished.finally(() => {
-    window.removeEventListener('click', pass);
-    delete page.dataset.roll;
-  });
-}
-
-const moodNow = () => (view === overview ? mood(state) : '');
-
-function paint() {
-  const { body } = document;
-  body.dataset.mood = moodNow();
-  body.dataset.activity = state.monitor.activity;
+  document.body.dataset.activity = state.monitor.activity;
   const fresh = unseen(state.history).length;
   const place = document.querySelector('.bar nav [aria-current]')?.firstChild.data;
   document.title = [fresh && `(${fresh})`, place && `${place} -`, 'RUC-Score'].filter(Boolean).join(' ');
   unread.textContent = fresh;
   unread.hidden = !fresh;
   unread.parentNode.setAttribute('aria-label', fresh ? `总览，${fresh} 门没看过` : '总览');
-  // 标签页的图标也跟着变红，切到别的网页时一样看得到
-  const face = mood(state) === 'news' ? '/static/icon-news.svg' : '/static/icon.svg';
+  // 标签页的图标也会变成砖红的，切到别的网页时一样看得到
+  const face = fresh ? '/static/icon-news.svg' : '/static/icon.svg';
   if (icon.getAttribute('href') !== face) icon.setAttribute('href', face);
   tell(spoken, announcement(state));
+  tell(version, state.version);
   account(state.account, accountChip);
+  corner.hidden = !state.account && view === overview; // 总览的标题下面已经有登录按钮
   update(state);
-  document.querySelector('meta[name="theme-color"]').content = getComputedStyle(document.querySelector('.bar')).backgroundColor;
 }
 
 function accountChip() {
   if (!state.account) return h('button', { onclick: actions.login }, '登录');
-  const { name, major, method, login_at: since } = state.account;
+  const { name, method, login_at: since } = state.account;
   const how = { wechat: '微信', password: '密码', token: ' token ' }[method] ?? method;
-  return h('span', { title: `${when(since)} 用${how}登录` }, name, major && h('small', null, major));
+  return h('span', { title: `${when(since)} 用${how}登录` }, name);
 }
 
 function navigate() {
@@ -138,12 +115,13 @@ function navigate() {
   main.replaceChildren();
   main.className = `view-${name || 'overview'}`;
   update = view(main, actions);
-  if (state) paint();
+  if (state) draw();
   window.scrollTo(0, 0);
 }
 
 function askToken() {
   offline.hidden = true; // 能来问口令，说明面板连得上
+  corner.hidden = true;
   if (main.className === 'gate') return; // 已经在问了，别冲掉正在输入的口令
   state = undefined;
   const input = h('input', { type: 'password', autocomplete: 'current-password', required: true });
@@ -158,11 +136,10 @@ function askToken() {
       toast(error.message, 'bad');
     }
   });
-  document.body.dataset.mood = '';
   main.className = 'gate';
   main.replaceChildren(
     h('h1', null, '输入访问口令'),
-    h('p', null, '口令在启动面板时的日志里，也在那台机器的 ~/.ruc-score/web-token 里；自己设过的，就是 config.toml 里写的那个。'),
+    h('p', null, '口令在启动面板时的日志里，也在那台机器的 ', h('span', null, '~/.ruc-score/web-token'), ' 里；自己设过的，就是 config.toml 里写的那个。'),
     form,
   );
   input.focus();

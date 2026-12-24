@@ -64,8 +64,11 @@ def scan(client: FlaskClient, ruc: FakeRuc, *, switch: bool = False, user: str =
 def test_page_only_refers_to_files_that_exist(client: FlaskClient) -> None:
     with client.get("/") as page:
         urls = re.findall(r'(?:src|href)="(/static/[^"]+)"', page.text)
+    with client.get("/static/style.css") as styles:
+        fonts = re.findall(r"url\('(fonts/[^']+)'\)", styles.text)
     assert len(urls) >= 3
-    for url in urls:
+    assert fonts
+    for url in [*urls, *(f"/static/{font}" for font in fonts)]:
         with client.get(url) as file:
             assert file.status_code == 200, url
 

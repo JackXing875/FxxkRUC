@@ -1,4 +1,3 @@
-import { figure, sized, vertical } from '../board.js';
 import { clauses, count, fixed, gradePoint, h, plain, tell } from '../dom.js';
 import { range } from '../scale.js';
 
@@ -11,87 +10,84 @@ let groups = 0; // 每门课的单选框要各有各的名字
 const signed = (delta) => (Math.abs(delta) < 0.0005 ? '不变' : `${delta < 0 ? '−' : '+'}${Math.abs(delta).toFixed(3)}`);
 const counts = (row) => row.point !== '' && Number(row.credit) > 0;
 
-/** 一张答题卡：一门课一列，涂哪一格就按哪个等级算，再点一次擦掉。 */
+/** 一门课一行，选上一个等级就按它算，再点一次取消。右边的总绩点跟着变。 */
 export default function simulator(root) {
   let base, scale;
-  let reached; // 上面显示的那个总绩点：已经出的，加上涂过的。定目标从这里往下算
+  let reached; // 右边显示的那个总绩点：已经出的，加上选过的。定目标从这里往下算
   const effects = new Map(); // 课程 → 写着「+0.012」的那一格
   const result = h('div', { class: 'result', 'aria-live': 'polite' });
   const answer = h('p', { class: 'answer', 'aria-live': 'polite' });
   const number = (key, props) => {
-    const input = h('input', { type: 'number', class: 'blank', value: target[key], ...props });
+    const input = h('input', { type: 'number', value: target[key], ...props });
     input.addEventListener('input', () => {
       target[key] = input.value;
       plan();
     });
     return input;
   };
-  const clear = h('button', { class: 'quiet', onclick: eraseAll }, '全部擦掉');
-  const adder = h(
-    'li',
-    { class: 'adder' },
-    h('button', { onclick: () => add({ name: '', credit: 3, point: '' }) }, h('span', { class: 'upright' }, '加一门课')),
-    clear,
-  );
-  const total = h(
-    'li',
-    { class: 'total' },
-    result,
-    h(
-      'section',
-      { class: 'goal' },
-      h('h2', null, '定个目标'),
-      h('label', null, '总绩点达到', number('gpa', { min: 0, max: 4, step: 0.05, placeholder: '3.80' })),
-      h('label', null, '之后还要修', number('credits', { min: 1, max: 200, step: 1, placeholder: '30' }), '学分'),
-      answer,
-    ),
-  );
-  const board = h('ol', { class: 'board answers' });
+  const clear = h('button', { class: 'quiet', onclick: eraseAll }, '全部清除');
+  const adder = h('div', { class: 'row adder' }, h('button', { onclick: () => add({ name: '', credit: 3, point: '' }) }, '加一门课'), clear);
+  const list = h('ol');
+  const sheet = h('div', { class: 'guesses' }, list, adder);
   root.append(
     h(
       'header',
       { class: 'page' },
-      h('div', null, h('h1', null, '绩点模拟'), h('p', { id: 'how-to-fill' }, clauses('涂上每门课可能的等级，再点一次擦掉，空着的不算。只在这里算，不影响真实成绩。'))),
+      h('div', null, h('h1', null, '绩点模拟'), h('p', { class: 'sub', id: 'how-to-fill' }, clauses('选上每门课可能的等级，再点一次取消，空着的不算。只在这里算，不影响真实成绩。'))),
     ),
-    h('div', { class: 'field' }, board),
+    h(
+      'div',
+      { class: 'simulator' },
+      sheet,
+      h(
+        'aside',
+        null,
+        result,
+        h(
+          'section',
+          { class: 'goal' },
+          h('h2', null, '定个目标'),
+          h('label', null, '总绩点达到', number('gpa', { min: 0, max: 4, step: 0.05, placeholder: '3.80' })),
+          h('label', null, '之后还要修', number('credits', { min: 1, max: 200, step: 1, placeholder: '30' }), '学分'),
+          answer,
+        ),
+      ),
+    ),
   );
 
   function add(row) {
     rows.push(row);
-    adder.before(column(row));
+    list.append(line(row));
     calculate();
-    adder.previousSibling.querySelector('input').focus();
+    list.lastChild.querySelector('input').focus();
   }
 
   function eraseAll() {
     for (const row of rows) row.point = '';
-    for (const input of board.querySelectorAll(':checked')) input.checked = false;
+    for (const input of list.querySelectorAll(':checked')) input.checked = false;
     calculate();
-    board.querySelector('.bubbles input').focus();
+    list.querySelector('.levels input').focus();
   }
 
-  /** 最左一列说明每一行是什么。 */
-  const keys = () =>
+  /** 最上面一行说明每个等级是多少分、多少绩点。 */
+  const legend = () =>
     h(
-      'li',
-      { class: 'keys', 'aria-hidden': 'true' },
-      h('h2', { class: 'upright' }, '预期等级'),
-      h('p', null, '学分'),
-      h('div', { class: 'bubbles' }, scale.map(([, , point], i) => h('p', null, range(scale, i), h('b', null, gradePoint(point))))),
-      h('p', null, '总绩点变化'),
+      'div',
+      { class: 'levels', 'aria-hidden': 'true' },
+      scale.map(([, , point], i) => h('p', null, range(scale, i), h('br'), gradePoint(point))),
     );
 
-  function column(row) {
+  function line(row) {
     const pick = (point) => {
       row.point = point;
       calculate();
     };
     const erase = () => {
-      bubbles.querySelector(':checked').checked = false;
+      levels.querySelector(':checked').checked = false;
       pick('');
     };
     const group = `grade-${++groups}`;
-    const bubble = ([, letter, point], i) =>
+    const level = ([, letter, point], i) =>
       h(
         'label',
         null,
@@ -106,30 +102,26 @@ export default function simulator(root) {
         }),
         h('span', null, letter, h('small', null, range(scale, i))),
       );
-    const bubbles = h(
-      'div',
-      { class: 'bubbles', role: 'radiogroup', 'aria-describedby': 'how-to-fill' },
-      scale.map(bubble),
-    );
-    bubbles.addEventListener('keydown', (event) => {
+    const levels = h('div', { class: 'levels', role: 'radiogroup', 'aria-describedby': 'how-to-fill' }, scale.map(level));
+    levels.addEventListener('keydown', (event) => {
       if (!event.target.checked || ![' ', 'Backspace', 'Delete'].includes(event.key)) return;
       event.preventDefault();
       erase();
     });
-    const effect = h('output', { 'aria-live': 'off' }); // 读屏软件只念总的结果，不把每一列都念一遍
+    const effect = h('output', { 'aria-live': 'off' }); // 读屏软件只念总的结果，不把每一行都念一遍
     effects.set(row, effect);
     const remove = () => {
       rows.splice(rows.indexOf(row), 1);
       dropped.add(row.id);
       effects.delete(row);
-      node.nextSibling.querySelector('button').focus();
+      (node.nextSibling ?? adder).querySelector('button').focus();
       node.remove();
       calculate();
     };
     const drop = h('button', { class: 'quiet', onclick: remove }, '去掉');
     const rename = (name) => {
       row.name = name;
-      bubbles.setAttribute('aria-label', `${name || '新加的课'}的预期等级`);
+      levels.setAttribute('aria-label', `${name || '新加的课'}的预期等级`);
       drop.setAttribute('aria-label', `去掉${name || '这门课'}`);
     };
     const reweigh = ({ target: { value } }) => {
@@ -139,21 +131,16 @@ export default function simulator(root) {
     rename(row.name);
     const node = h(
       'li',
-      { class: 'course' },
+      null,
       row.id
-        ? h('h3', { class: 'upright' }, vertical(row.name))
-        : h('input', { class: 'upright', value: row.name, placeholder: '课程名', 'aria-label': '课程名', oninput: ({ target }) => rename(target.value) }),
-      h(
-        'label',
-        { class: 'credit' },
-        h('input', { type: 'number', class: 'blank', min: 0.5, max: 20, step: 0.5, value: row.credit, 'aria-label': '学分', oninput: reweigh }),
-        h('span', null, '学分'),
-      ),
-      bubbles,
+        ? h('h3', null, row.name)
+        : h('input', { class: 'name', value: row.name, placeholder: '课程名', 'aria-label': '课程名', oninput: ({ target }) => rename(target.value) }),
+      h('label', null, h('input', { type: 'number', min: 0.5, max: 20, step: 0.5, value: row.credit, 'aria-label': '学分', oninput: reweigh }), '学分'),
       effect,
       drop,
+      levels,
     );
-    return sized(node, row.name);
+    return node;
   }
 
   function calculate() {
@@ -170,9 +157,9 @@ export default function simulator(root) {
     reached = { credits: all, points: base.points + points };
     clear.hidden = !rows.some((row) => row.point !== '');
     result.replaceChildren(
-      h('h2', { class: 'upright' }, counted.length ? '预计' : '现在', h('wbr'), '总绩点'),
-      then == null ? '' : figure(fixed(then, 3)),
-      h('p', null, counted.length > 0 && now != null && h('b', null, compared(now, then)), clauses(described(counted.length, extra))),
+      h('h2', null, counted.length ? '预计总绩点' : '现在的总绩点'),
+      h('strong', null, then == null ? '' : fixed(then, 3)),
+      h('p', null, counted.length > 0 && now != null && h('span', null, compared(now, then)), h('span', null, described(counted.length, extra))),
     );
     plan();
   }
@@ -195,12 +182,8 @@ export default function simulator(root) {
     const ready = wanted > 0 && credits > 0;
     const needed = ready ? (wanted * (reached.credits + credits) - reached.points) / credits : 0;
     const possible = needed > 0 && needed <= 4 + 1e-9;
-    board.classList.toggle('aimed', possible);
     if (possible) {
-      board.style.setProperty('--level', level(needed).toFixed(3));
-      const words = clauses(example(needed, credits)); // 放不下时在顿号后面换行
-      words.at(-1).append(h('i', null, '，见虚线'));
-      answer.replaceChildren('平均要拿', h('strong', null, fixed(needed)), ...words);
+      answer.replaceChildren('平均要拿 ', h('strong', null, fixed(needed)), '，', ...clauses(`${example(needed, credits)}。`));
     } else if (!ready) {
       tell(answer, '填上这两个数，算算平均要拿多少。');
     } else if (needed <= 0) {
@@ -212,21 +195,10 @@ export default function simulator(root) {
     }
   }
 
-  /** 这个绩点夹在哪两档之间：上面那一档是第几行，两档各是什么。 */
-  function around(needed) {
-    const row = scale.findLastIndex(([, , point]) => point >= needed - 1e-9);
-    return [row, scale[row], scale[row + 1] ?? scale[row]];
-  }
-
-  /** 平均绩点落在答题卡的第几行，画成一条虚线；两行之间按比例算。 */
-  function level(needed) {
-    const [row, [, , high], [, , low]] = around(needed);
-    return row + (high === low ? 0 : Math.max(high - needed, 0) / (high - low));
-  }
-
   /** 把平均数换成做得到的事：「比如 17 学分拿 A、13 学分拿 A-」。 */
   function example(needed, credits) {
-    const [, [, better, high], [, worse, low]] = around(needed);
+    const above = scale.findLastIndex(([, , point]) => point >= needed - 1e-9); // 夹在哪两档之间
+    const [[, better, high], [, worse, low]] = [scale[above], scale[above + 1] ?? scale[above]];
     const amount = high - needed < 0.005 ? credits : Math.ceil((credits * (needed - low)) / (high - low) - 1e-9);
     return amount < credits
       ? `比如 ${plain(amount)} 学分拿 ${better}、${plain(credits - amount)} 学分拿 ${worse}`
@@ -251,18 +223,18 @@ export default function simulator(root) {
     if (!outdated && now.credits === base.credits && now.points === base.points) return;
     if (!base) {
       scale = table;
-      board.append(keys(), adder, total);
+      list.before(legend());
     }
     base = now;
     rows = [...kept, ...added.map(({ id, name, credit }) => ({ id, name, credit, point: '' }))];
     if (!rows.length) rows.push({ name: '', credit: 3, point: '' });
-    // 只增减有变化的列，别的不动，免得打断正在填的内容
+    // 只增减有变化的行，别的不动，免得打断正在填的内容
     for (const [row, effect] of effects) {
       if (rows.includes(row)) continue;
       effect.parentNode.remove();
       effects.delete(row);
     }
-    for (const row of rows) if (!effects.has(row)) adder.before(column(row));
+    for (const row of rows) if (!effects.has(row)) list.append(line(row));
     calculate();
   };
 }

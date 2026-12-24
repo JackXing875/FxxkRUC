@@ -126,19 +126,16 @@ def test_first_message_says_what_is_known(snapshot: Snapshot, words: tuple[str, 
     assert all(word in message.html for word in words)
 
 
-def test_mail_turns_red_only_for_good_news() -> None:
-    def red(change: Change, detail: str = "full") -> bool:
-        return "#b8201a" in messages.grades_changed([change], BEFORE, AFTER)(detail).html
+def test_failed_scores_are_not_highlighted_in_mail() -> None:
+    def highlighted(score: str, point: float | None) -> bool:
+        change = Change("new", replace(MATH, score=score, point=point))
+        html = messages.grades_changed([change], BEFORE, AFTER)("full").html
+        assert f">{score}</td>" in html
+        return f'color:#a74d30;">{score}</td>' in html
 
-    failed = Change("new", replace(MATH, score="50", point=0.0))
-    assert red(CHANGE)
-    assert not red(failed)
-    assert not red(Change("new", replace(MATH, score="不合格", point=None)))
-    assert not red(Change("removed", MATH))
-    assert not red(CLEARED)
-    # 不写分数的通知，不能从颜色看出没及格
-    assert red(failed, "course")
-    assert red(failed, "minimal")
+    assert highlighted("92", 4.0)
+    assert not highlighted("50", 0.0)
+    assert not highlighted("不合格", None)
 
 
 def test_html_is_escaped() -> None:

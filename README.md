@@ -15,7 +15,7 @@
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/images/overview-dark.png">
-  <img src="docs/images/overview-light.png" alt="面板的总览页：红底上写着「出分了，还差三门」，新出的史料研读 89 分占了最大的位置，旁边是这学期其他的课、总绩点和排名，下面是绩点走势和等级分布">
+  <img src="docs/images/overview-light.png" alt="面板的总览页：最上面写着「出分了，还差三门」，下面是新出的史料研读 89 分，右边是总绩点和排名，再往下是这学期其他的课、绩点走势和等级分布">
 </picture>
 
 2026 年暑假，学校把微人大换成了数智人大，旧版脚本因此失效。2.0 是针对新系统的重写版，[改了什么看这里](CHANGELOG.md)。
@@ -25,7 +25,7 @@
 - **出分通知**：有新成绩、成绩被更正或撤回时通知你，并附上总绩点和专业排名的变化。可以发到邮箱、微信、钉钉、飞书、手机推送等 [11 种渠道](#通知渠道)。
 - **微信登录**：扫码或点开链接，确认一下就行，程序不保存密码。登录过期时会把新的登录链接发给你，在微信里点开确认就能继续。
 - **成绩面板**：新出的成绩放在最前面，还能看总绩点、排名、绩点走势和等级分布。成绩单可以搜索、按类别筛选、导出 CSV。手机和深色模式都能用。
-- **绩点模拟**：给没出分的课涂上预期等级，看总绩点会变成多少；或者定个目标，算出之后的课平均要拿多少。
+- **绩点模拟**：给没出分的课选上预期等级，看总绩点会变成多少；或者定个目标，算出之后的课平均要拿多少。
 - **数据留在你手里**：成绩和登录信息加密保存在你自己的设备上。程序只和学校以及你设置的通知渠道通信。
 
 <p align="center">
@@ -34,7 +34,7 @@
 </p>
 
 <p align="center">
-  <img src="docs/images/simulator.png" alt="绩点模拟：像答题卡一样涂上三门课的预期等级，预计总绩点是 3.768">
+  <img src="docs/images/simulator.png" alt="绩点模拟：给三门还没出分的课选上预期等级，右边显示预计总绩点 3.768，还能算出要达到 3.8 平均得拿多少">
 </p>
 
 ## 开始使用
@@ -161,4 +161,4 @@ ruc-score autostart
 
 最早的版本参考了 [ruc-spider](https://github.com/Meteors27/ruc-spider)，在此致谢。
 
-代码以 [MIT 许可证](LICENSE) 发布。
+代码以 [MIT 许可证](LICENSE) 发布。面板用的 [Poppins](https://github.com/itfoundry/Poppins) 字体遵循 [SIL 开源字体许可证](src/ruc_score/web/static/fonts/OFL.txt)。

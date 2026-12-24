@@ -8,8 +8,8 @@ dynamic = ["version"]
 description = "中国人民大学成绩监控：微信确认登录，出分即时通知，自带本地成绩面板"
 readme = "README.md"
 requires-python = ">=3.10"
-license = "MIT"
-license-files = ["LICENSE"]
+license = "MIT AND OFL-1.1" # 面板里的 Poppins 字体是 OFL
+license-files = ["LICENSE", "src/ruc_score/web/static/fonts/OFL.txt"]
 authors = [{ name = "JackXing875" }]
 keywords = ["ruc", "renmin-university", "grade", "score", "gpa", "notification"]
 classifiers = [

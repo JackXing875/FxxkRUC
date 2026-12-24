@@ -1,376 +1,285 @@
-/* 成绩单、绩点模拟、设置，以及登录窗口 */
+/* 总览、成绩单、绩点模拟、设置，以及登录窗口 */
 
-/* 分组：左边一列竖排的大标题，右边是内容。成绩单按学期分，设置按事情分 */
-.sheet, .view-settings { --side: 168px; }
-.group { display: grid; grid-template-columns: var(--side) minmax(0, 1fr); border-bottom: 1px solid var(--ink); }
-.group .upright { justify-self: start; font-size: 40px; line-height: 1.1; white-space: nowrap; }
+/* ---- 总览：最上面左边是现状和新成绩，右边是总绩点 ---- */
+
+.top { display: grid; grid-template: auto 1fr / minmax(0, 1fr) 260px; gap: 0 64px; align-items: start; }
+.top h1:focus { outline: none; } /* 按钮消失后焦点落到这里，只是给读屏软件和 Tab 键一个起点 */
+.top .row { margin-top: 20px; }
+.totals { grid-area: 1 / 2 / span 2; padding: 22px 24px 16px; border: 1px solid var(--line-2); border-radius: 4px; }
+.totals:empty, .news:empty { display: none; }
+.totals h2, .totals p { color: var(--ink-2); font-size: 14px; font-weight: 400; }
+.totals strong { display: block; font-size: 38px; line-height: 1.35; letter-spacing: -0.02em; }
+.totals dl { margin-top: 16px; border-top: 1px solid var(--line); padding-top: 10px; }
+.totals dl > div { display: flex; justify-content: space-between; padding: 3px 0; font-size: 14px; }
+.totals dt { color: var(--ink-2); }
+
+.news { grid-column: 1; margin-top: 32px; }
+.news li { display: grid; grid-template-columns: 108px minmax(0, 1fr) auto; gap: 0 20px; padding: 18px 0; border-top: 1px solid var(--line); }
+.news li:last-child { padding-bottom: 0; }
+.news h2 { font-size: 17px; line-height: 1.5; }
+.news li p { color: var(--ink-2); font-size: 14px; }
+.news time { display: block; margin-top: 4px; font-size: 13px; }
+.news strong { color: var(--accent); font-size: 28px; line-height: 1; white-space: nowrap; }
+.news .plain strong { color: var(--ink); }
+.news strong:empty { display: none; }
+
+.notes { margin-top: 36px; }
+.notes:empty, .section:empty { display: none; }
+.notes b { display: block; color: var(--ink); font-size: 15px; }
+.asides .done { opacity: 0.55; }
+
+/* 动态 */
+.log ol > li { display: grid; grid-template-columns: 124px minmax(0, 1fr) auto; gap: 0 20px; padding: 13px 0; border-top: 1px solid var(--line); }
+.log ol > li:focus { outline: none; }
+.log time, .log li p { color: var(--ink-2); font-size: 14px; }
+.log time { font-size: 13px; line-height: 25px; }
+.log ul li { display: flex; flex-wrap: wrap; align-items: baseline; gap: 0 14px; }
+.log b { color: var(--ink); }
+.log p > s { margin-right: 8px; }
+.log button { margin-top: 16px; }
+
+/* ---- 图表 ---- */
+
+.charts { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 0 56px; }
+/* 标题、图、注三行各自对齐，两张图的底线就在一条线上。列宽写明，不由图撑开，否则窗口拉宽以后图缩不回来 */
+.charts figure { display: grid; grid-template: subgrid / minmax(0, 1fr); grid-row: span 3; }
+.charts figure:only-child { grid-column: 1 / 3; }
+figcaption { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 18px; margin-bottom: 20px; }
+figcaption h2 { flex: 1 0 auto; }
+figcaption button { font-size: 13px; }
+.legend { display: flex; gap: 16px; color: var(--ink-2); font-size: 13px; }
+.legend li { display: flex; align-items: center; gap: 6px; }
+.legend li::before { content: ''; width: 14px; height: 2px; background: var(--accent); }
+.legend .running::before { background: var(--mute); }
+.legend .fresh::before { width: 9px; height: 9px; border-radius: 1px; }
+
+.plot { align-self: end; }
+.charts:has(table) .plot { align-self: start; } /* 换成表格就不用对齐底线了 */
+.plot > div { position: relative; }
+.plot svg { display: block; overflow: visible; touch-action: pan-y; }
+.plot svg:focus:not(:focus-visible) { outline: none; }
+.plot line { stroke: var(--line); }
+.plot .base { stroke: var(--line-2); }
+.plot text { font-size: 12.5px; fill: var(--ink-2); paint-order: stroke; stroke: var(--paper); stroke-width: 4px; }
+.plot .value { font-size: 13px; fill: var(--ink); font-weight: 500; }
+.plot .name { fill: var(--ink); }
+.band { fill: transparent; }
+.band.on { fill: var(--sunk); }
+polyline { fill: none; stroke-width: 2; stroke-linejoin: round; stroke-linecap: round; }
+polyline.term { stroke: var(--accent); }
+polyline.running { stroke: var(--mute); }
+.dot { fill: var(--accent); stroke: var(--paper); stroke-width: 2; }
+.dot.partial { fill: var(--paper); stroke: var(--accent); }
+.cell { fill: var(--soft); }
+.cell.fresh { fill: var(--accent); }
+.tip { position: absolute; top: 0; left: 0; z-index: 2; width: max-content; padding: 8px 14px; background: var(--paper); border: 1px solid var(--line-2); border-radius: 4px; font-size: 13px; pointer-events: none; }
+.tip b { margin-right: 8px; }
+.tip p:not(:first-child) { color: var(--ink-2); }
+.tip p b { color: var(--ink); }
+
+.data { width: 100%; border-collapse: collapse; font-size: 14px; }
+.data thead th { padding: 0 12px 8px 0; color: var(--ink-2); font-size: 13px; font-weight: 400; }
+.data th { text-align: left; }
+.data :is(th, td:not(:last-child)) { white-space: nowrap; }
+.data tbody > tr > * { padding: 8px 12px 8px 0; border-top: 1px solid var(--line); font-weight: 400; vertical-align: top; }
+
+.charts .hint { margin-top: 10px; }
 
 /* ---- 成绩单 ---- */
 
-.page input[type='search'] { width: 200px; }
-.page select { width: 160px; }
+.tools { margin-bottom: 28px; }
+.tools input { width: 220px; }
+.tools select { width: 150px; }
+.tools .button { margin-left: auto; }
+.sheet .heads { position: sticky; top: 0; z-index: 1; margin-left: 164px; padding-top: 10px; background: var(--paper); }
+.sheet thead { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
+.sheet .group { border-top: 1px solid var(--line); }
+.sheet .group + .group { margin-top: 32px; }
+.sheet .group > header { position: sticky; top: 34px; align-self: start; padding: 12px 0; }
+.sheet tbody tr:first-child { border-top: 0; }
 
-/* 每学期一列，一门课一个点，按等级分行；各列的行高一致 */
-.terms {
-  display: grid;
-  grid-template: repeat(var(--levels), auto) auto auto auto / auto repeat(var(--terms), minmax(0, 1fr));
-  gap: 0 var(--hair);
-  background: var(--rule);
-  border-top: 2px solid var(--rule);
-}
-.terms :is(li, button) { display: grid; grid-row: 1 / -1; grid-template-rows: subgrid; align-content: start; }
-.terms li { background: var(--field); }
-.terms li:first-child { padding: 14px 16px 12px 0; color: var(--ink-2); font-size: 14px; }
-.terms button { place-content: start stretch; place-items: stretch center; width: 100%; padding: 14px 0 12px; border: 0; white-space: normal; }
-.terms button:hover:not(:disabled) { background: var(--sunk); }
-.terms .level { display: flex; flex-wrap: wrap; align-items: center; justify-content: center; gap: 5px; min-height: 24px; padding: 4px 6px; border-bottom: 1px solid var(--line); }
-.terms li:first-child .level { justify-content: flex-start; padding-left: 0; line-height: 15px; white-space: nowrap; }
-.terms button .level { justify-self: stretch; }
-.spot { width: 11px; height: 11px; border-radius: 50%; background: var(--mark); }
-.spot.blank { background: none; border: 1.5px solid var(--ink-3); }
-.spot.fresh { background: var(--fresh); }
-.spot.faint { opacity: 0.2; }
-.terms strong { margin-top: 10px; font: 700 clamp(12px, (100vw - 100px) * 0.4 / var(--terms), 28px)/1.3 var(--num); }
-.terms button > span:not(.level) { font-size: 14px; }
-.terms small { color: var(--ink-2); font-size: 14px; }
+/* ---- 绩点模拟 ---- */
 
-.sheet { --columns: minmax(200px, 1fr) minmax(150px, 190px) 56px minmax(160px, 216px) 64px 48px 48px; padding: 24px var(--edge) 80px; }
-.sheet:empty { display: none; }
-.sheet > .button { display: none; }
+.simulator { display: grid; grid-template-columns: minmax(0, 1fr) 260px; gap: 0 56px; align-items: start; }
+.simulator aside { position: sticky; top: 24px; padding: 22px 24px; border: 1px solid var(--line-2); border-radius: 4px; }
+.result h2, .result p { color: var(--ink-2); font-size: 14px; font-weight: 400; }
+.result strong { display: block; font-size: 38px; line-height: 1.35; letter-spacing: -0.02em; }
+.result span { display: block; }
+.goal { margin-top: 18px; padding-top: 16px; border-top: 1px solid var(--line); }
+.goal h2 { margin-bottom: 8px; font-size: 15px; }
+.goal label { display: flex; align-items: center; gap: 8px; margin-bottom: 8px; font-size: 14px; }
+.goal input { width: 68px; }
+.answer { margin-top: 12px; color: var(--ink-2); font-size: 14px; }
+.answer strong { color: var(--accent); }
 
-/* 每一行、每张表、顶上的刻度都用同一组列宽，所以上下对得齐 */
-.heads, .sheet tr { display: grid; grid-template-columns: var(--columns); align-items: center; }
-.heads { grid-template-columns: var(--side) var(--columns); position: sticky; top: 0; z-index: 1; padding: 12px 0; background: var(--paper); border-bottom: 2px solid var(--ink); color: var(--ink-2); font-size: 14px; text-align: right; }
-.heads > :first-child { grid-column: 1 / 4; color: var(--ink); text-align: left; }
-.ruler { position: relative; height: 1.6em; margin: 0 4px 0 28px; }
-.ruler i { position: absolute; left: 0; font-style: normal; transform: translateX(-50%); }
-.ruler i:nth-child(2) { left: 25%; }
-.ruler i:nth-child(3) { left: 50%; }
-.ruler i:nth-child(4) { left: 75%; }
-.ruler i:nth-child(5) { left: 100%; }
+.guesses li { display: flex; flex-wrap: wrap; align-items: center; gap: 10px 16px; padding: 16px 0 20px; border-top: 1px solid var(--line); }
+.guesses li > :first-child { flex: 1; min-width: 0; }
+.guesses li > label { display: flex; align-items: center; gap: 6px; color: var(--ink-2); font-size: 14px; }
+.guesses li > label input { width: 48px; min-height: 30px; padding: 2px 6px; color: var(--ink); text-align: center; }
+.guesses output { width: 56px; color: var(--accent); font-size: 14px; text-align: right; }
+.guesses .quiet { color: var(--ink-2); font-size: 13px; }
+.adder { justify-content: space-between; padding-top: 16px; border-top: 1px solid var(--line); }
 
-.sheet .group { scroll-margin-top: 48px; }
-.sheet .group:focus { outline: none; }
-.sheet .group > header { display: flex; gap: 14px; padding: 16px 0; }
-.group header p { color: var(--ink-2); font-size: 14px; line-height: 1.5; text-wrap: balance; }
-.group header h2 { flex: none; min-width: 40px; }
-.group header h2:not(.upright) { font-size: 28px; line-height: 1.2; }
-.gpa strong { display: block; color: var(--ink); font: 700 30px/1.2 var(--num); }
-
-.sheet table, .sheet tbody { display: flex; flex-direction: column; } /* 不用 grid：Safari 里窗口变窄以后行高不跟着变，字会叠到下一行 */
-.sheet tbody, .sheet tr { flex: 1 0 auto; } /* 左边的字比这几行高时，行跟着撑满，刻度线才不会断在半截 */
-.sheet thead { position: absolute; overflow: hidden; width: 1px; height: 1px; clip-path: inset(50%); }
-.sheet tr { min-height: 58px; }
-.sheet tr + tr { border-top: 1px solid var(--line); }
-.sheet th { padding: 8px 20px 8px 0; font-weight: 400; line-height: 1.45; text-align: left; }
-.sheet th small { display: block; color: var(--ink-2); font-size: 14px; }
-.sheet th b { margin-right: 8px; color: var(--fresh); font-size: 14px; }
-.sheet th em { margin-left: 8px; padding: 0 5px; border: 1px solid var(--ink-3); color: var(--ink-2); font-size: 13px; font-style: normal; }
-.sheet td { padding: 0; text-align: right; font-variant-numeric: tabular-nums; }
-.sheet td:nth-child(2) { color: var(--ink-2); font-size: 14px; text-align: left; }
-.sheet td span { display: inline-block; margin-right: 16px; }
-.sheet td span b { margin-left: 5px; color: var(--ink); font-weight: 600; }
-.sheet td:nth-child(4) {
-  align-self: stretch;
-  position: relative;
-  margin: 0 4px 0 28px;
-  background: linear-gradient(to right, var(--line) 1px, transparent 1px) 0 0 / 25% 100%;
-  border-right: 1px solid var(--line);
-}
-.sheet .dot { position: absolute; top: 50%; left: calc(var(--at) * 100%); width: 11px; height: 11px; margin: -5.5px; border-radius: 50%; background: var(--mark); }
-.sheet .dot.low { background: var(--paper); border: 2px solid var(--mark); }
-.sheet td:nth-child(5) { font-size: 20px; font-weight: 600; white-space: nowrap; }
-.sheet .word td:nth-child(5) { font-size: 16px; }
-.sheet .blank td:nth-child(5) { color: var(--ink-2); font-size: 14px; font-weight: 400; }
-.sheet .blank th { color: var(--ink-2); }
-
-/* ---- 绩点模拟：一张答题卡 ---- */
-
-.view-simulator .field { padding-bottom: 64px; }
-.answers > li:not(.total) { --row: 30px; justify-content: flex-start; gap: 0; max-width: 164px; padding: 26px 0 16px; }
-.answers > li.keys { flex: 0 0 122px; align-items: stretch; max-width: none; color: var(--ink-2); font-size: 14px; }
-.keys p { display: flex; align-items: center; justify-content: space-between; padding-right: 16px; }
-
-.answers > li > .upright { height: 180px; max-height: none; font-size: clamp(15px, 172px / var(--chars, 1), 24px); }
-.answers > .keys > .upright { align-self: flex-start; color: var(--ink); font-size: 24px; }
-.course > input.upright { width: 44px; min-height: 0; padding: 8px 6px; border: 0; background: var(--sunk); font-family: var(--song); }
-.credit, .keys > p:nth-child(2) { display: flex; align-items: center; height: 44px; margin-bottom: 8px; }
-.credit input { width: 44px; }
-.credit span { display: none; }
-.course output, .keys > p:last-child { height: 36px; margin-top: 6px; line-height: 36px; }
-.course output { font-weight: 600; font-variant-numeric: tabular-nums; }
-
-.bubbles { position: relative; align-self: stretch; }
-.bubbles > * { display: flex; align-items: center; justify-content: center; height: var(--row); }
-.bubbles span { width: 52px; max-width: calc(100% - 6px); background: var(--paper); border: 1px solid var(--ink-3); border-radius: 3px; color: var(--ink-2); font-size: 14px; line-height: 20px; text-align: center; }
-.bubbles small { display: none; }
-.bubbles :checked + span { background: var(--ink); border-color: var(--ink); color: var(--paper); font-weight: 700; }
-.bubbles :focus-visible + span { outline: 2px solid var(--ink); outline-offset: 2px; }
-@media (hover: hover) {
-  .bubbles label:hover :not(:checked) + span { border-color: var(--ink); color: var(--ink); }
-}
-
-/* 目标要的平均绩点，画成穿过整张答题卡的一条线。每栏各画一段，两头各留半个空，接起来才是匀的 */
-.aimed .course .bubbles::before {
-  content: '';
-  position: absolute;
-  top: calc((var(--level) + 0.5) * var(--row));
-  left: 0;
-  right: calc(-1 * var(--hair));
-  height: 2px;
-  background: linear-gradient(to right, transparent 20%, var(--ink) 20% 80%, transparent 80%) 0 0 / 10px 100% round;
-}
-
-.answers > li.adder { flex: 0 0 84px; justify-content: space-between; }
-.adder button:first-child { width: 44px; height: 156px; padding: 0; }
-.adder .upright::before { content: '+'; margin-bottom: 6px; text-orientation: upright; }
-
-/* 目标和「学分」那一行平齐 */
-.answers .total { display: grid; grid-template-rows: minmax(181px, auto) auto; align-content: start; padding: 28px 0 16px 28px; }
-.result { container-type: inline-size; display: grid; grid-template-columns: auto 1fr; align-content: start; gap: 0 26px; }
-.result .upright { grid-row: 1 / 3; font-size: 24px; }
-.result .figure { font-size: min(calc((100cqi - 54px) / var(--ems)), 112px); }
-.result p { margin-top: 18px; color: var(--ink-2); }
-.result h2 + p { margin-top: 0; }
-.result b { display: block; margin: 0; }
-
-.goal { display: grid; font-size: 17px; } /* 不写 grid，Safari 转屏以后里面的宽度不会重算 */
-.goal h2 { margin-bottom: 8px; }
-.goal label { display: flex; align-items: center; gap: 10px; }
-.goal input { width: 70px; font-size: 20px; }
-.answer { min-height: 152px; margin-top: 18px; padding-top: 16px; border-top: 1px solid var(--rule); color: var(--ink-2); }
-.answer strong { display: block; margin-block: 4px 2px; color: var(--ink); font: 700 72px/1 var(--num); }
-.answer i { font-style: normal; white-space: nowrap; }
+/* 一排等级，选中的填成砖红。单选框铺在字上面，看不见但点得到 */
+.levels { display: grid; grid-template-columns: repeat(11, minmax(0, 1fr)); width: 100%; }
+.levels p { padding-bottom: 8px; color: var(--ink-2); font-size: 12.5px; line-height: 1.5; text-align: center; }
+.levels label { position: relative; cursor: pointer; }
+.levels label + label { margin-left: -1px; }
+.levels input { position: absolute; inset: 0; width: 100%; height: 100%; opacity: 0; cursor: pointer; }
+.levels span { display: block; padding: 5px 0; border: 1px solid var(--line-2); font-size: 14px; text-align: center; }
+.levels label:first-child span { border-radius: 3px 0 0 3px; }
+.levels label:last-child span { border-radius: 0 3px 3px 0; }
+.levels label:hover span { background: var(--sunk); }
+.levels :checked + span { background: var(--accent); border-color: var(--accent); color: var(--paper); }
+.levels :focus-visible + span { position: relative; z-index: 1; outline: 2px solid var(--accent); outline-offset: 2px; }
+.levels small { display: none; }
 
 /* ---- 设置 ---- */
 
-.view-settings .group { margin-inline: var(--edge); }
-.view-settings { padding-bottom: 60px; }
-.view-settings .group { padding: 28px 0 40px; }
-.view-settings div:first-of-type > .group { border-top: 2px solid var(--ink); }
-.view-settings .group p { color: var(--ink-2); }
+.view-settings .group { margin-top: 32px; padding-top: 32px; border-top: 1px solid var(--line); }
+.view-settings .page + div .group { margin-top: 0; padding-top: 0; border: 0; }
 .view-settings .group > div > * + * { margin-top: 12px; }
-.view-settings .group > div > p + p:not(.fill) { margin-top: 2px; }
-.view-settings .group > div > :is(.row, button) { margin-top: 20px; }
-.view-settings .group > div > h3 { margin-top: 40px; font-size: 20px; }
-.view-settings .group > div > h3:first-child { margin-top: 0; font-size: 24px; }
-.locked { margin: 28px var(--edge) 0; padding: 14px 20px; background: var(--sunk); }
-.problem { font-weight: 600; }
-.view-settings form > .problem { padding: 28px var(--edge); }
+.view-settings .group > div > h3:not(:first-child) { margin-top: 28px; }
+.view-settings .group > div > h3 + .hint { margin-top: 2px; }
+.view-settings .hint + .hint { margin-top: 0 !important; }
+.locked { padding: 12px 16px; background: var(--sunk); border-radius: 3px; }
 
-.channels details { border-bottom: 1px solid var(--line); }
-.channels details:first-child { border-top: 1px solid var(--line); }
-.channels summary { display: flex; align-items: center; gap: 16px; min-height: 56px; cursor: pointer; list-style: none; }
-.channels summary::-webkit-details-marker { display: none; }
-.channels summary b { font-size: 17px; font-weight: 600; white-space: nowrap; }
-.channels summary span { flex: 1; min-width: 0; color: var(--ink-2); overflow-wrap: anywhere; }
-.channels summary::after { content: ''; width: 9px; height: 9px; margin: -5px 5px 0 0; border: solid var(--ink-2); border-width: 0 2px 2px 0; transform: rotate(45deg); }
-.channels [open] summary::after { margin-top: 5px; transform: rotate(-135deg); }
-.channels .row { padding: 24px 0 28px; }
-.fields { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 18px 32px; margin-top: 16px; }
-.fields span { display: block; margin-bottom: 4px; }
-.fields small { display: block; margin-top: 4px; color: var(--ink-2); font-size: 14px; }
+.channels:empty { display: none; }
+details { border: 1px solid var(--line-2); border-radius: 4px; }
+details + details { margin-top: 10px; }
+summary { display: flex; align-items: baseline; gap: 12px; padding: 11px 16px; cursor: pointer; }
+summary::after { content: ''; align-self: center; width: 7px; height: 7px; margin: 0 2px 0 auto; border: solid var(--ink-2); border-width: 0 1.5px 1.5px 0; rotate: 45deg; translate: 0 -2px; }
+[open] > summary::after { rotate: 225deg; translate: 0 2px; }
+summary::-webkit-details-marker { display: none; }
+summary span { overflow: hidden; color: var(--ink-2); font-size: 14px; text-overflow: ellipsis; white-space: nowrap; }
+details > :not(summary) { margin: 0 16px 16px; }
+.fields { display: grid; grid-template-columns: repeat(auto-fill, minmax(260px, 1fr)); gap: 14px 24px; }
+.fields span { display: block; margin-bottom: 4px; font-size: 14px; }
+.fields small { display: block; margin-top: 4px; color: var(--ink-2); font-size: 13px; line-height: 1.6; }
 
-/* 渠道按在哪里收到排成几栏，也是一张小榜 */
-.directory { display: grid; grid-template-columns: repeat(4, 1fr); gap: var(--hair); background: var(--silk); border-top: 2px solid var(--silk); }
-.directory div { padding: 14px 20px 10px; background: var(--paper); }
-.directory div:first-child { padding-left: 0; }
-.directory dt { color: var(--ink-2); font-size: 14px; }
-.directory button { justify-content: flex-start; gap: 10px; width: 100%; padding: 0; border: 0; font-weight: 600; }
-.directory button::before { content: '+'; color: var(--ink-2); font-size: 20px; font-weight: 400; line-height: 1; }
-.directory button:hover:not(:disabled) { text-decoration: underline; text-underline-offset: 5px; }
+.directory > div { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; padding: 6px 0; }
+.directory dt { width: 120px; color: var(--ink-2); font-size: 14px; }
+.directory button { min-height: 34px; padding: 4px 14px; }
 
-.samples { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 32px; }
-.samples label { display: grid; grid-template-columns: auto 1fr; align-content: start; align-items: center; gap: 0 10px; cursor: pointer; }
-.samples span { padding: 9px 0; }
-.samples q { grid-column: 1 / 3; padding: 14px 16px; background: var(--sunk); border: 1px solid transparent; quotes: none; }
-.samples :checked ~ span { font-weight: 600; }
-.samples :checked ~ q { border-color: var(--ink); }
+.samples { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 12px; }
+.samples label { position: relative; padding: 12px 16px; border: 1px solid var(--line-2); border-radius: 4px; cursor: pointer; }
+.samples label:hover { border-color: var(--mute); }
+.samples label:has(:checked) { border-color: var(--accent); }
+.samples label:has(:focus-visible) { outline: 2px solid var(--accent); outline-offset: 2px; }
+.samples input { position: absolute; top: 16px; right: 16px; outline: none; }
+.samples span { display: block; }
+.samples q { color: var(--ink-2); font-size: 13px; quotes: none; }
 
-.view-settings .group .fill { color: var(--ink); font-size: 17px; word-break: keep-all; overflow-wrap: anywhere; word-spacing: 4px; }
-.fill :is(input, select) { width: 56px; }
-.fill select { width: 88px; padding: 4px 22px 4px 2px; border-width: 0 0 1px; border-radius: 0; background-position: right 7px center, right 1px center; font-weight: 600; font-variant-numeric: tabular-nums; }
-.checks { display: flex; flex-wrap: wrap; gap: 0 36px; }
-.checks label { display: flex; align-items: center; gap: 10px; min-height: 44px; cursor: pointer; }
+.fill input { width: 60px; margin: 0 2px; text-align: center; }
+.fill select { width: 98px; margin: 0 2px; }
+.fill { line-height: 44px; }
+.fill:first-child { margin-top: -9px; } /* 行高比标题的大，往上提一点，字才在一条线上 */
+.view-settings .fill + .fill { margin-top: 0 !important; }
+.checks { display: grid; gap: 8px; }
+.checks label { display: flex; align-items: center; gap: 10px; }
+.save { display: flex; flex-wrap: wrap; align-items: center; gap: 10px 16px; margin-top: 32px; padding: 16px 0; background: var(--paper); border-top: 1px solid var(--line); }
+.dirty .save { position: sticky; bottom: 0; z-index: 1; }
+.save .hint { margin-left: auto; overflow-wrap: anywhere; }
+.save .discard { display: none; }
+.dirty .save .discard { display: inline-flex; }
 
-.view-settings :is(form, fieldset) { display: contents; } /* 保存条才能贴在整页的底部，不受表单高度的限制 */
-.save { display: flex; flex-wrap: wrap; align-items: center; gap: 12px 20px; margin-inline: var(--edge); padding: 24px 0 24px var(--side); background: var(--paper); }
-.save .path { flex: 1; min-width: 200px; color: var(--ink-2); font-size: 14px; overflow-wrap: anywhere; }
-.save [role='status'] { font-weight: 600; }
-.discard { display: none; }
-/* 有改动时贴在窗口底部，提醒还没保存 */
-.dirty .save { position: sticky; bottom: 0; padding-block: 14px; border-top: 2px solid var(--ink); }
-.dirty .discard { display: inline-flex; }
-.dirty .path { display: none; }
-body:has(.dirty) #toasts { bottom: 88px; }
-/* 跳到要填的框、或者按 Tab 走过去时，不停在保存条下面，框的名字也露出来 */
-html:has(.view-settings) { scroll-padding: min(160px, 25vh) 0 90px; }
+/* ---- 登录 ---- */
 
-/* ---- 登录窗口 ---- */
+.login { width: min(400px, 100vw - 32px); padding: 24px 28px 28px; background: var(--paper); border: 1px solid var(--line-2); border-radius: 6px; color: var(--ink); }
+.login::backdrop { background: rgb(40 39 34 / 45%); }
+.login header { display: flex; align-items: baseline; justify-content: space-between; gap: 16px; margin-bottom: 10px; }
+.login h2 { font-size: 18px; }
+.login .choice { margin-bottom: 20px; border-bottom: 1px solid var(--line); }
+.login .choice span { margin-bottom: -1px; }
+.login .quiet { font-size: 14px; }
+.login p { font-size: 14px; }
+.login form, .gate form { display: grid; gap: 14px; }
+.login form label, .gate form label { display: grid; gap: 4px; flex: 1; font-size: 14px; }
+.login form .row { align-items: flex-end; flex-wrap: nowrap; }
+.login .captcha { min-height: 38px; padding: 0 4px; background: #fff; }
+.login .captcha img { display: block; height: 32px; }
+.login .hint { font-size: 13px; }
+.login .row { margin-top: 14px; }
+.login form .row { margin-top: 0; }
+.qrcode { display: block; width: 220px; height: 220px; margin: 0 auto 14px; padding: 8px; background: #fff; border: 1px solid var(--line); border-radius: 4px; }
+.qrcode + p { margin-bottom: 14px; text-align: center; }
+.problem:empty { display: none; }
+.problem { color: var(--accent); }
 
-.login { width: min(444px, 100% - 32px); max-width: none; padding: 0; background: var(--paper); border: 1px solid var(--line); color: var(--ink); }
-.login[open] { display: grid; align-content: start; grid-template-columns: 88px minmax(0, 1fr); } /* 不写 start，Safari 会把窗口撑到和屏幕一样高 */
-.login::backdrop { background: rgb(20 18 21 / 0.6); }
-.login h2 { display: flex; align-items: center; padding: 28px 0; background: var(--stop); color: #ffffff; font-size: 30px; }
-.login > div { padding: 20px 28px 28px; }
-.login header { display: flex; align-items: baseline; justify-content: space-between; margin-bottom: 20px; }
-.login .loading { padding: 80px 0; }
-.login :is(.hint, .problem) + .row { margin-top: 14px; }
-.login .problem:empty { display: none; }
-.qrcode { display: block; width: 100%; height: auto; margin-bottom: 14px; padding: 12px; background: #ffffff; border: 1px solid var(--line); }
-.login form { display: grid; gap: 14px; }
-.login form input { display: block; margin-top: 4px; }
-.login form .row { flex-wrap: nowrap; align-items: flex-end; }
-.captcha { padding: 0 8px; }
-.captcha img { display: block; }
+.gate { max-width: 400px; }
+.gate > p { margin: 6px 0 24px; color: var(--ink-2); font-size: 14px; }
+.gate > p span { white-space: nowrap; }
+body:has(.gate) .bar nav { display: none; }
 
-/* ---- 访问口令 ---- */
+/* ---- 平板：左右两栏改成上下 ---- */
 
-body:has(.gate) :is(nav, #account) { display: none; }
-.gate { padding: 44px var(--edge); }
-.gate p { margin-top: 8px; color: var(--ink-2); }
-.gate form { display: flex; align-items: flex-end; gap: 12px; margin-top: 28px; }
-.gate label { flex: 0 1 300px; }
-.gate input { display: block; margin-top: 4px; }
-
-/* ---- 小屏 ---- */
-
-@media (pointer: coarse) {
-  .answers > li:not(.total) { --row: 44px; }
-  .bubbles span { line-height: 32px; }
+@media (max-width: 980px) {
+  .sheet .heads { margin-left: 0; }
+  .sheet .group { grid-template-columns: minmax(0, 1fr); }
+  .sheet .group > header { position: static; display: flex; flex-wrap: wrap; align-items: baseline; gap: 0 14px; padding: 14px 0 0; }
+  .sheet .group + .group { margin-top: 20px; }
 }
 
-/* 课多时让出一点宽度，结果就不会掉到答题卡下面 */
-@media (max-width: 1200px) {
-  .answers .total { flex-basis: 240px; }
+@media (max-width: 900px) {
+  .charts { grid-template-columns: minmax(0, 1fr); }
+  .charts figure:only-child { grid-column: 1; }
+  .charts figure + figure { margin-top: 36px; }
+
+  .simulator { display: flex; flex-direction: column; align-items: stretch; }
+  .simulator aside { display: contents; }
+  /* 选等级的时候要一直看得到结果 */
+  .result { position: sticky; top: 0; z-index: 2; order: -1; display: flex; flex-wrap: wrap; align-items: baseline; gap: 0 12px; margin-top: -24px; padding: 14px 0 12px; background: var(--paper); }
+  .result strong { font-size: 24px; }
+  .result span { display: inline; }
+  .result span + span::before { content: '，'; }
+  .goal { margin-top: 32px; padding-top: 24px; }
+  .goal h2 { font-size: 20px; }
 }
 
-@media (max-width: 960px) {
-  .sheet, .view-settings { --side: 152px; }
-  .group .upright { font-size: 32px; }
+/* ---- 手机 ---- */
 
-  /* 分项挪到课程名下面 */
-  .sheet { --columns: minmax(140px, 1fr) 44px minmax(100px, 164px) 64px 40px 40px; }
-  .heads > :first-child { grid-column: 1 / 3; }
-  .sheet td { grid-row: 1 / 3; }
-  .sheet td:nth-child(2) { grid-area: 2 / 1; }
-  .sheet td:nth-child(2):not(:empty) { margin-top: -8px; padding-bottom: 8px; }
-  .sheet .group > header { gap: 10px; }
-  .gpa strong { font-size: 24px; }
-  .ruler i:nth-child(even) { display: none; }
-  .terms small { font-size: 13px; white-space: nowrap; }
+@media (max-width: 720px) {
+  .top { grid-template: none / minmax(0, 1fr); }
+  .totals, .news { grid-area: auto; margin-top: 28px; }
+  .news li { grid-template-columns: minmax(0, 1fr) auto; gap: 6px 16px; }
+  .news li > p { display: flex; align-items: center; gap: 10px; grid-column: 1 / 3; }
+  .news time { margin: 0; }
+  .log ol > li { grid-template-columns: minmax(0, 1fr) auto; }
+  .log ul { grid-area: 2 / 1 / auto / 3; }
+  .legend { order: 3; flex-basis: 100%; }
 
-  /* 模拟的结果提到最上面，选等级时一直看得见 */
-  html:has(.result) { scroll-padding-top: 110px; }
-  .answers .total { display: contents; }
-  .answers > li:not(.total) { max-width: none; }
-  .answers > li.adder { flex-grow: 1; } /* 掉到下一排时把这一排填满 */
-  .result, .goal { flex: 1 0 100%; background: var(--paper); }
-  .result { position: sticky; top: 0; z-index: 2; order: -1; container-type: normal; display: flex; align-items: center; gap: 16px; padding: 14px 0; }
-  .result .upright { writing-mode: horizontal-tb; font-size: 18px; word-break: keep-all; }
-  .result .figure { font-size: 44px; }
-  .result p { margin: 0 0 0 auto; font-size: 14px; line-height: 1.4; text-align: right; text-wrap: balance; word-break: keep-all; }
-  .goal { padding: 24px 0; }
+  /* 搜索和导出一行，两个下拉一行 */
+  .tools input { flex: 1 1 55%; min-width: 0; }
+  .tools select { order: 1; flex: 1 1 40%; }
+  .sheet .heads { display: none; }
+  .sheet .group { gap: 0; }
 
-  .samples { gap: 16px; }
-  .samples q { padding-inline: 12px; }
-  .directory { grid-template-columns: repeat(2, 1fr); }
-  .directory div:nth-child(odd) { padding-left: 0; }
+  .result p { flex-basis: 100%; font-size: 13px; }
+  .goal h2 { font-size: 19px; }
+  .goal input { width: 88px; }
+  .guesses li > label input { min-height: 44px; }
+  .guesses > .levels { display: none; }
+  .levels { grid-template-columns: repeat(6, minmax(0, 1fr)); }
+  .levels label:nth-child(n + 7) { margin-top: -1px; }
+  .levels label:nth-child(7) { margin-left: 0; }
+  .levels span { padding: 4px 0; border-radius: 0 !important; }
+  .levels small { display: block; color: var(--ink-2); font-size: 12.5px; line-height: 1.4; }
+  .levels :checked + span small { color: inherit; }
+
+  .view-settings .group { margin-top: 28px; padding-top: 24px; }
+  .samples { grid-template-columns: minmax(0, 1fr); }
+  .directory dt { width: 100%; }
+  .directory button { min-height: 44px; }
+  .fill { line-height: 52px; }
+  .fill:first-child { margin-top: 0; }
+  .fill input { width: 68px; }
+  .fill select { width: 112px; }
+  .save .hint { flex-basis: 100%; margin: 0; }
 }
 
-@media (max-width: 640px) {
-  .group { display: block; }
-  .group .upright { writing-mode: horizontal-tb; font-size: 28px; }
-  .view-settings .group > .upright { margin-bottom: 14px; }
-
-  /* 搜索、类别、排序占两行，导出挪到最后，第一屏就能看到课程 */
-  .page > .row { width: 100%; }
-  .page input[type='search'] { width: 100%; }
-  .page select { flex: auto; width: auto; min-width: 0; padding: 8px 28px 8px 10px; }
-  .page .button { display: none; }
-  .view-transcript .page { padding-bottom: 20px; }
-  .narrowed .field { display: none; }
-  /* 一门课一个点放不下，只留每学期的绩点 */
-  .terms { grid-template-columns: repeat(var(--terms), minmax(0, 1fr)); }
-  .terms .level, .terms li:first-child { display: none; }
-  .terms button { padding: 8px 0; }
-  .terms strong { margin-top: 4px; font-size: clamp(12.5px, 100vw * 0.4 / var(--terms), 28px); }
-  .terms button > span:not(.level) { font-size: 13px; line-height: 1.3; }
-  .terms small { display: none; }
-
-  .sheet { padding-top: 8px; }
-  .sheet > .button { display: flex; margin-top: 12px; }
-  .heads { position: static; display: block; padding: 10px 0; border: 0; text-align: left; }
-  .heads > :not(:first-child) { display: none; }
-  .sheet .group { padding-bottom: 28px; border: 0; scroll-margin-top: 0; }
-  .sheet .group > header { align-items: baseline; padding: 8px 0 6px; border-bottom: 1px solid var(--ink); }
-  .sheet .group > header div { flex: 1; }
-  .group header p { display: inline-block; margin-right: 12px; }
-  .group header p:has(.gpa) { float: right; margin: 0; }
-  .group header .gpa { display: flex; flex-direction: row-reverse; align-items: baseline; gap: 10px; }
-
-  /* 名字在左，分数在右，等级和学分在分数下面，右边对齐到一条线 */
-  .sheet tr { grid-template: auto 1fr auto / minmax(0, 1fr) auto auto; align-items: baseline; gap: 0 8px; min-height: 0; padding: 10px 0; }
-  .sheet th { grid-area: 1 / 1 / 3 / 2; padding: 0 8px 0 0; }
-  .sheet td:nth-child(2) { grid-area: 3 / 1 / 4 / 4; margin: 0 !important; padding: 0 !important; }
-  .sheet td:nth-child(3) { grid-area: 2 / 3; color: var(--ink-2); font-size: 14px; }
-  .sheet td:nth-child(3)::after { content: ' ' attr(data-unit); }
-  /* 只是看不见，还留在表格里：去掉的话，读屏软件会把后面几列的标题念错 */
-  .sheet td:nth-child(4), .sheet td:nth-child(7) { position: absolute; width: 1px; height: 1px; margin: 0; overflow: hidden; clip-path: inset(50%); }
-  .sheet td:nth-child(5) { grid-area: 1 / 2 / 2 / 4; font-size: 24px; line-height: 1.2; }
-  .sheet :is(.word, .blank) td:nth-child(5) { line-height: 1.65; }
-  .sheet td:nth-child(6) { grid-area: 2 / 2; font-size: 14px; font-weight: 600; }
-
-  /* 答题卡一门课占一段，格子横着排，等级下面写着分数段 */
-  .answers > li.keys { display: none; }
-  .answers > li.course { --row: 48px; flex: 1 0 100%; display: grid; grid-template: 'name effect' auto 'bubbles bubbles' auto 'credit remove' auto / minmax(0, 1fr) auto; align-items: center; padding: 14px 20px 6px; }
-  .answers > .course > .upright { grid-area: name; writing-mode: horizontal-tb; height: auto; width: auto; font-size: 18px; }
-  .course output { grid-area: effect; height: auto; margin: 0 0 0 16px; line-height: 22px; }
-  .course > .quiet { grid-area: remove; justify-self: end; min-width: 44px; min-height: 44px; }
-  .course .bubbles { grid-area: bubbles; display: grid; grid-template-columns: repeat(6, 1fr); margin: 8px -3px 0; }
-  .bubbles span { width: 100%; padding: 4px 0; font-size: 15px; line-height: 17px; }
-  .bubbles small { display: block; font-size: 12.5px; font-weight: 400; }
-  .credit { margin: 0; gap: 8px; }
-  .credit span { display: inline; }
-  .aimed .course .bubbles::before, .answer i { display: none; }
-  .answers > li.adder { flex: 1 0 100%; flex-direction: row; align-items: center; padding: 14px 20px; }
-  .adder button:first-child { width: auto; height: auto; padding: 8px 18px; }
-  .adder .upright { writing-mode: horizontal-tb; }
-  .adder .upright::before { margin: 0 6px 0 0; }
-  .result, .goal { padding-inline: 20px; }
-  .result { min-height: 107px; } /* 说明从一行变成几行时，手指下面的格子不跟着跳 */
-
-  .directory div:nth-child(even) { padding-inline: 14px 0; }
-  .fields, .samples { grid-template-columns: minmax(0, 1fr); }
-  .fields { gap: 16px; }
-  .save { gap: 10px 12px; padding-left: 0; }
-  .save button { padding-inline: 14px; }
-  .checks { display: block; }
-
-  .login > div { padding: 16px 18px 22px; }
-  .login[open] { grid-template-columns: 60px minmax(0, 1fr); }
-  .login h2 { font-size: 24px; }
-  .gate { padding-block: 28px; }
-}
-
-/* 手机上再把网页放大，剩不到 340px 宽 */
-@media (max-width: 339px) {
-  .bar nav, .result { flex-wrap: wrap; }
-  .board dl, .directory, .login[open] { grid-template-columns: minmax(0, 1fr); }
-  .directory div:nth-child(even) { padding-left: 0; }
-  .result p { margin-left: 0; text-align: left; }
-  .login h2 { padding: 12px 18px; writing-mode: horizontal-tb; }
-  .course .bubbles { grid-template-columns: repeat(4, 1fr); }
-}
-
-/* 高对比度主题：浏览器会换掉颜色、抹掉背景，还在字的后面垫一块不透明的底 */
+/* 高对比度主题会去掉底色，选中的要用系统的高亮色 */
 @media (forced-colors: active) {
-  .figure { forced-color-adjust: none; color: CanvasText !important; }
-  .figure.hollow { color: Canvas !important; -webkit-text-stroke-color: CanvasText; }
-  s.figure { background-image: linear-gradient(CanvasText, CanvasText); }
-  .spot:not(.blank), .sheet .dot:not(.low), .legend li::before { forced-color-adjust: none; background: CanvasText; }
-  .bubbles :checked + span { forced-color-adjust: none; background: Highlight; border-color: Highlight; color: HighlightText; }
+  .levels :checked + span { background: Highlight; color: HighlightText; forced-color-adjust: none; }
   .bar nav a:not([aria-current]), .choice :not(:checked) + span { border-color: Canvas; }
-  select { padding-right: 8px !important; appearance: auto; } /* 箭头是背景画的，换回系统的 */
-  .aimed .course .bubbles::before { border-top: 2px dashed; }
+  .cell.fresh, .dot { fill: Highlight; }
 }

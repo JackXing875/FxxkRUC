@@ -1,4 +1,4 @@
-import { api, busy, choice, clauses, h, since, slot, tell, toast, when } from '../dom.js';
+import { api, busy, clauses, h, since, slot, tell, toast, when } from '../dom.js';
 
 const DETAILS = {
   full: ['完整', '出分了：古代汉语 88'],
@@ -26,7 +26,7 @@ export default function settings(root, actions) {
   root.append(h('header', { class: 'page' }, h('h1', null, '设置')));
   const account = slot(root);
   const form = h('form', null, h('p', { class: 'loading' }, '正在读取'));
-  root.append(group('外观', appearance()), form); // 上面两组改了马上生效，下面的要保存
+  root.append(form);
   form.addEventListener('submit', (event) => event.preventDefault());
   let failed = false;
   if (dirty()) show();
@@ -87,15 +87,15 @@ export default function settings(root, actions) {
       h(
         'fieldset',
         { disabled: draft.read_only },
-        draft.read_only && h('p', { class: 'locked' }, '配置来自环境变量 RUC_SCORE_CONFIG，这里只能查看。'),
+        draft.read_only && h('p', { class: 'hint locked' }, '配置来自环境变量 RUC_SCORE_CONFIG，这里只能查看。'),
         group(
           '通知',
-          h('p', null, clauses('出分时会同时发到你添加的每个渠道。登录过期时，登录链接也发到那里。')),
-          draft.env_channels.length > 0 && h('p', null, `环境变量里还配置了：${draft.env_channels.join('、')}。`),
+          h('p', { class: 'hint' }, clauses('出分时会同时发到你添加的每个渠道。登录过期时，登录链接也发到那里。')),
+          draft.env_channels.length > 0 && h('p', { class: 'hint' }, `环境变量里还配置了：${draft.env_channels.join('、')}。`),
           channels,
           !draft.read_only && [h('h3', null, '添加渠道'), directory(draft.catalog, add)],
           h('h3', null, '通知里写多少'),
-          h('p', null, clauses('通知会经过第三方服务器，不想让分数出现在上面就选后两种。')),
+          h('p', { class: 'hint' }, clauses('通知会经过第三方服务器，不想让分数出现在上面就选后两种。')),
           h('div', { class: 'samples', role: 'radiogroup', 'aria-label': '通知里写多少' }, Object.entries(DETAILS).map(detailChoice)),
         ),
         group(
@@ -126,7 +126,7 @@ export default function settings(root, actions) {
             h('button', { class: 'primary', type: 'button', onclick: busy(save) }, '保存'),
             h('button', { type: 'button', class: 'discard', onclick: load }, '放弃修改'),
             unsaved,
-            h('p', { class: 'path' }, `保存在 ${draft.path}`),
+            h('p', { class: 'hint' }, `保存在 ${draft.path}`),
           ),
       ),
     );
@@ -171,16 +171,16 @@ export default function settings(root, actions) {
   function showAccount(current) {
     const button = (text, action) => h('button', { onclick: action }, text);
     if (!current) {
-      return group('账号', h('h3', null, '还没有登录'), h('p', null, '登录教务系统之后才能查分。'), button('登录', actions.login));
+      return group('账号', h('h3', null, '还没有登录'), h('p', { class: 'hint' }, '登录教务系统之后才能查分。'), h('div', { class: 'row' }, button('登录', actions.login)));
     }
     const { expires_at: expires, id, login_at: at, major, method, name } = current;
     return group(
       '账号',
       h('h3', null, name),
-      h('p', null, [id, major].filter(Boolean).join('，')),
-      h('p', null, `${when(at)} 用${METHODS[method] ?? method}登录`, expires && `${since('，自动登录到', expires)} 为止`),
+      h('p', { class: 'hint' }, [id, major].filter(Boolean).join('，')),
+      h('p', { class: 'hint' }, `${when(at)} 用${METHODS[method] ?? method}登录`, expires && `${since('，自动登录到', expires)} 为止`),
       h('div', { class: 'row' }, button('重新登录', actions.login), button('退出登录', busy(actions.logout))),
-      h('p', null, clauses('退出只会清除本机保存的登录信息，成绩记录还在。')),
+      h('p', { class: 'hint' }, clauses('退出只会清除本机保存的登录信息，成绩记录还在。')),
     );
   }
 
@@ -194,10 +194,10 @@ export default function settings(root, actions) {
 }
 
 const group = (title, ...content) =>
-  h('section', { class: 'group' }, h('h2', { class: 'upright' }, title), h('div', null, content));
+  h('section', { class: 'group' }, h('header', null, h('h2', null, title)), h('div', null, content));
 
 function numberInput(target, key, label, min, max) {
-  const input = h('input', { type: 'number', class: 'blank', min, max, step: 1, required: true, value: target[key], 'aria-label': label });
+  const input = h('input', { type: 'number', min, max, step: 1, required: true, value: target[key], 'aria-label': label });
   input.addEventListener('input', () => (target[key] = input.valueAsNumber));
   return input;
 }
@@ -256,7 +256,7 @@ function channelForm(channel, kind, onRemove) {
     'details',
     { open: channel.id === null },
     h('summary', null, h('b', null, kind.label), h('span', null, identity(channel, kind))),
-    h('p', null, `${kind.guide}。`),
+    h('p', { class: 'hint' }, `${kind.guide}。`),
     h('div', { class: 'fields' }, fields, h('label', null, h('span', null, '通知里写多少'), detail)),
     h(
       'div',
@@ -271,16 +271,4 @@ function channelForm(channel, kind, onRemove) {
 function identity(channel, kind) {
   const open = kind.options.find((option) => !option.secret && channel.values[option.name]);
   return open ? channel.values[open.name] : '';
-}
-
-function appearance() {
-  const names = [['', '跟随系统'], ['light', '浅色'], ['dark', '深色']];
-  return choice('外观', names, document.documentElement.dataset.theme ?? '', (theme) => {
-    if (theme) document.documentElement.dataset.theme = theme;
-    else delete document.documentElement.dataset.theme;
-    try {
-      if (theme) localStorage.setItem('theme', theme);
-      else localStorage.removeItem('theme');
-    } catch {} // 浏览器不让网站存数据时，只在这次打开期间有效
-  });
 }

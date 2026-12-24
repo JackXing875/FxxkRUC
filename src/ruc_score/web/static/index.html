@@ -3,11 +3,12 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <meta name="theme-color" content="#ffffff">
+  <meta name="theme-color" content="#faf9f5">
   <title>RUC-Score</title>
   <link id="icon" rel="icon" href="/static/icon.svg">
+  <link rel="preload" href="/static/fonts/poppins-latin-400-normal.woff2" as="font" type="font/woff2" crossorigin>
+  <link rel="preload" href="/static/fonts/poppins-latin-500-normal.woff2" as="font" type="font/woff2" crossorigin>
   <link rel="stylesheet" href="/static/style.css">
-  <link rel="stylesheet" href="/static/board.css">
   <link rel="stylesheet" href="/static/pages.css">
   <script src="/static/theme.js"></script>
   <script type="module" src="/static/app.js"></script>
@@ -16,22 +17,36 @@
   <p id="offline" role="alert" hidden></p>
   <p id="spoken" class="spoken" role="status"></p>
   <header class="bar">
-    <a class="brand" href="#/">
-      <svg viewBox="0 0 20 20" width="20" height="20" fill="currentColor" aria-hidden="true">
-        <path d="M1 0h8v20H1z"/>
-        <path d="M12 1h6v18h-6z" fill="none" stroke="currentColor" stroke-width="2"/>
-      </svg>
-      RUC-Score
-    </a>
-    <nav aria-label="页面">
-      <a href="#/">总览<b id="unread" title="没看过的新成绩" hidden></b></a>
-      <a href="#/transcript">成绩单</a>
-      <a href="#/simulator">绩点模拟</a>
-      <a href="#/settings">设置</a>
-    </nav>
-    <div id="account"></div>
+    <div>
+      <a class="brand" href="#/">RUC-<b>Score</b></a>
+      <nav aria-label="页面">
+        <a href="#/">总览<b id="unread" class="badge" title="没看过的新成绩" hidden></b></a>
+        <a href="#/transcript">成绩单</a>
+        <a href="#/simulator">绩点模拟</a>
+        <a href="#/settings">设置</a>
+      </nav>
+      <div id="account" hidden></div>
+      <button id="theme" type="button" title="换成深色">
+        <svg viewBox="0 0 20 20" width="18" height="18" aria-hidden="true">
+          <g class="sun">
+            <circle cx="10" cy="10" r="3.6"/>
+            <path d="M10 1.8v2.4M10 15.8v2.4M1.8 10h2.4M15.8 10h2.4M4.2 4.2l1.7 1.7M14.1 14.1l1.7 1.7M4.2 15.8l1.7-1.7M14.1 5.9l1.7-1.7"/>
+          </g>
+          <path class="moon" d="M16.6 12.2A7.2 7.2 0 0 1 7.8 3.4a7.2 7.2 0 1 0 8.8 8.8z"/>
+        </svg>
+      </button>
+    </div>
   </header>
   <main id="view" tabindex="-1"><p class="loading">正在读取</p></main>
+  <footer class="foot">
+    <div>
+      <p>RUC-Score <span id="version"></span></p>
+      <p>
+        <a href="https://github.com/JackXing875/FxxkRUC#readme" target="_blank" rel="noreferrer">使用说明</a>
+        <a href="https://github.com/JackXing875/FxxkRUC/issues" target="_blank" rel="noreferrer">反馈问题</a>
+      </p>
+    </div>
+  </footer>
   <div id="toasts" role="status" aria-live="polite" popover="manual"></div>
   <noscript>面板需要启用 JavaScript。</noscript>
 </body>

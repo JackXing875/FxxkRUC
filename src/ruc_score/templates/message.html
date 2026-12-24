@@ -1,11 +1,5 @@
-{#- 和面板同一套颜色：有好消息铺红，要你动手是墨色，其余留白。邮件客户端只认行内样式和表格 -#}
-{%- set field, ink, soft, rule = {
-  "news": ("#b8201a", "#ffffff", "#fad7d2", "#d6726a"),
-  "stop": ("#1c1a1d", "#ffffff", "#c9c5cb", "#8f8a93"),
-  "plain": ("#ffffff", "#1c1a1d", "#5f5b62", "#e3aaa3"),
-}[tone] -%}
-{%- set song = "font-family:'Noto Serif SC','Source Han Serif SC','Songti SC',STZhongsong,'PingFang SC','Microsoft YaHei',serif;font-weight:700;" -%}
-{%- set num = "font-family:'Noto Serif SC','Source Han Serif SC',Cambria,'Songti SC',STZhongsong,'PingFang SC','Microsoft YaHei',serif;font-weight:700;" -%}
+{#- 和面板同一套颜色：暖白的底、墨色的字，砖红留给新分数和按钮。邮件客户端只认行内样式和表格 -#}
+{%- set ink, soft, line, accent = "#282722", "#6d6a62", "#e4e1d8", "#a74d30" -%}
 {#- 折行时先在标点后面折，不把词和课程名拆开 -#}
 {%- set cut = '</span><span style="display:inline-block;">' | safe -%}
 {%- macro clauses(text) -%}
@@ -19,59 +13,54 @@
 <meta name="color-scheme" content="light">
 <title>{{ title }}</title>
 </head>
-<body style="margin:0;padding:0;background:#f5f4f6;font-family:-apple-system,BlinkMacSystemFont,'Segoe UI','PingFang SC','Microsoft YaHei',sans-serif;color:#1c1a1d;">
-<table role="presentation" width="100%" cellpadding="0" cellspacing="0" style="background:#f5f4f6;padding:28px 12px;">
+<body style="margin:0;padding:0;background:#faf9f5;color:{{ ink }};font-family:Poppins,-apple-system,BlinkMacSystemFont,'Segoe UI','PingFang SC','Microsoft YaHei',sans-serif;">
+<table role="presentation" width="100%" cellpadding="0" cellspacing="0" style="background:#faf9f5;padding:28px 12px;">
 <tr><td align="center">
-<table role="presentation" width="100%" cellpadding="0" cellspacing="0" style="max-width:560px;background:#ffffff;">
-  <tr><td style="padding:32px 28px {{ 4 if tone == "plain" else 10 if changes else 28 }}px;background:{{ field }};color:{{ ink }};overflow-wrap:anywhere;">
-    <h1 style="margin:0;{{ song }}font-size:27px;line-height:1.35;text-wrap:balance;">{{ clauses(title) }}</h1>
+<table role="presentation" width="100%" cellpadding="0" cellspacing="0" style="max-width:560px;background:#fffefb;border:1px solid #d5d0c4;border-radius:4px;text-align:left;">
+  <tr><td style="padding:26px 24px;overflow-wrap:anywhere;">
+    <h1 style="margin:0;font-size:22px;line-height:1.45;font-weight:500;text-wrap:pretty;">{{ clauses(title) }}</h1>
     {% for line in lines %}
-    <p style="margin:12px 0 0;font-size:15px;line-height:1.7;color:{{ soft }};text-wrap:pretty;">{{ clauses(line) }}</p>
+    <p style="margin:10px 0 0;font-size:14px;line-height:1.75;color:{{ soft }};text-wrap:pretty;">{{ clauses(line) }}</p>
     {% endfor %}
     {% for change in changes %}
-    <table role="presentation" width="100%" cellpadding="0" cellspacing="0" style="margin-top:{{ 24 if loop.first else 0 }}px;border-top:{{ 2 if loop.first else 1 }}px solid {{ rule }};">
+    <table role="presentation" width="100%" cellpadding="0" cellspacing="0" style="{% if loop.first %}margin-top:20px;{% endif %}border-top:1px solid {{ line }};">
       <tr>
-        <td style="padding:18px 16px 18px 0;vertical-align:top;color:{{ soft }};font-size:14px;line-height:1.7;">
-          <div style="{{ song }}font-size:20px;line-height:1.4;color:{{ ink }};">{{ change.name }}</div>
-          {% if change.meta %}<div>{{ change.meta }}</div>{% endif %}
+        <td style="padding:14px 16px 14px 0;vertical-align:top;color:{{ soft }};font-size:14px;line-height:1.75;">
+          <div style="font-size:16px;font-weight:500;color:{{ ink }};text-wrap:pretty;">{{ change.name }}</div>
+          {% if change.meta %}<div>{{ clauses(change.meta) }}</div>{% endif %}
           {% for field in change.fields %}
-          <div>{{ field.label }}&ensp;{% if field.old %}<s>{{ field.old }}</s>&ensp;{% endif %}<b style="color:{{ ink }};">{{ field.new or "无" }}</b></div>
+          <div>{{ field.label }}&ensp;{% if field.old %}<s>{{ field.old }}</s>&ensp;{% endif %}<span style="color:{{ ink }};">{{ field.new or "无" }}</span></div>
           {% else %}
-          {% if change["items"] %}<div>{% for name, value in change["items"] %}<span style="display:inline-block;">{{ name }}&ensp;<b style="color:{{ ink }};">{{ value }}</b>&emsp;</span>{% endfor %}</div>{% endif %}
+          {% if change["items"] %}<div>{% for name, value in change["items"] %}<span style="display:inline-block;">{{ name }}&ensp;<span style="color:{{ ink }};">{{ value }}</span>&emsp;</span>{% endfor %}</div>{% endif %}
           {% endfor %}
           {% if change.kind == "removed" %}<div>成绩被撤回了{% if change.score %}，原来是 {{ change.score }}{% endif %}</div>{% endif %}
         </td>
         {% if change.score and change.kind != "removed" %}
-        <td align="right" style="padding:16px 0;vertical-align:top;white-space:nowrap;color:{{ soft }};font-size:13px;line-height:1.7;">
-          <div style="{{ num }}font-size:{{ 56 if change.score.isascii() else 32 }}px;line-height:1.1;color:{{ ink }};">{{ change.score }}</div>
-          {{ change.note }}
-        </td>
+        <td align="right" style="padding:14px 0;vertical-align:top;white-space:nowrap;font-size:26px;line-height:28px;font-weight:500;color:{{ ink if change.failed else accent }};">{{ change.score }}</td>
         {% endif %}
       </tr>
     </table>
     {% endfor %}
-  </td></tr>
-  <tr><td style="padding:0 28px;">
     {% if facts %}
-    <table role="presentation" width="100%" cellpadding="0" cellspacing="0" style="margin-top:20px;">
+    <table role="presentation" width="100%" cellpadding="0" cellspacing="0" style="{% if not changes %}margin-top:20px;{% endif %}border-top:1px solid {{ line }};padding-top:10px;">
       {% for label, value in facts %}
       <tr>
-        <td style="padding:6px 0;font-size:15px;color:#5f5b62;">{{ label }}</td>
-        <td align="right" style="padding:6px 0;font-size:15px;font-weight:600;">{{ value }}</td>
+        <td style="padding:4px 0;font-size:14px;color:{{ soft }};">{{ label }}</td>
+        <td align="right" style="padding:4px 0;font-size:14px;">{{ value }}</td>
       </tr>
       {% endfor %}
     </table>
     {% endif %}
     {% if has_qrcode %}
-    <img src="cid:qrcode" width="220" height="220" alt="微信登录二维码" style="display:block;margin:24px auto 0;">
-    <p style="margin:0;font-size:14px;line-height:1.7;color:#5f5b62;text-align:center;">在电脑上看邮件时，直接用微信扫码</p>
+    <img src="cid:qrcode" width="200" height="200" alt="微信登录二维码" style="display:block;margin:20px 0 6px;background:#ffffff;border:1px solid {{ line }};border-radius:4px;">
+    <p style="margin:0;font-size:14px;line-height:1.75;color:{{ soft }};">在电脑上看邮件时，直接用微信扫码。</p>
     {% endif %}
     {% if url %}
-    <a href="{{ url }}" style="display:inline-block;margin-top:24px;padding:14px 22px;background:#1c1a1d;border-radius:2px;color:#ffffff;font-size:15px;line-height:1;font-weight:600;text-decoration:none;">{{ action }}</a>
-    {% if has_qrcode %}<p style="margin:14px 0 0;font-size:13px;line-height:1.7;color:#5f5b62;overflow-wrap:anywhere;">{{ url }}</p>{% endif %}
+    <a href="{{ url }}" style="display:inline-block;margin-top:20px;padding:10px 18px;{% if has_qrcode %}background:{{ accent }};border:1px solid {{ accent }};color:#faf9f5;{% else %}border:1px solid #d5d0c4;color:{{ accent }};{% endif %}border-radius:3px;font-size:14px;line-height:1.4;text-decoration:none;">{{ action }}</a>
+    {% if has_qrcode %}<p style="margin:12px 0 0;font-size:13px;line-height:1.75;color:{{ soft }};">{{ url }}</p>{% endif %}
     {% endif %}
-    <p style="margin:0;padding:24px 0;font-size:13px;line-height:1.7;color:#5f5b62;">RUC-Score 于 {{ sent_at }} 发送</p>
   </td></tr>
+  <tr><td style="padding:12px 24px;border-top:1px solid {{ line }};font-size:13px;line-height:1.75;color:{{ soft }};">RUC-Score 于 {{ sent_at }} 发送</td></tr>
 </table>
 </td></tr>
 </table>

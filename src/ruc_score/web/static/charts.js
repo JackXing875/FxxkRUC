@@ -1,11 +1,11 @@
-// 两张图：绩点走势和等级分布。和榜一样分成一列一列，悬停、点按、方向键都能看说明，也能换成表格。
+// 两张图：绩点走势和等级分布。悬停、点按、方向键都能看说明，也能换成表格。
 
 import { count, fixed, h, s } from './dom.js';
 import { byLetter } from './scale.js';
 
-const FLOOR = 230; // 底线的高度
-const FOOT = 50; // 底线下面留给两行小字
-const SIDE = 44; // 走势图左边留给等级线的名字，右边留给线尾的数值
+const FLOOR = 180; // 底线的高度
+const FOOT = 44; // 底线下面留给两行小字
+const SIDE = 46; // 走势图左边留给等级线的名字，右边留给线尾的数值
 
 const tabular = new Set(); // 换成表格看的那几张，重画以后还是表格
 
@@ -66,16 +66,22 @@ export function trend(semesters, scale) {
     const [low, high] = [Math.min(...values), Math.max(...values)];
     const middle = (low + high) / 2;
     const nearest = Math.min(...scale.map(([, , point]) => Math.abs(point - middle)));
-    const reach = Math.max((high - low) / 2, 0.1, nearest / 1.3);
-    const y = (value) => FLOOR / 2 - ((value - middle) / reach) * (FLOOR / 2 - 38);
-    const levels = scale.filter(([, , point]) => Math.abs(point - middle) <= reach * 1.31);
+    const reach = Math.max((high - low) / 2, 0.1, nearest / 1.35);
+    const y = (value) => FLOOR / 2 - ((value - middle) / reach) * (FLOOR / 2 - 32);
+    const inside = scale.filter(([, , point]) => Math.abs(point - middle) <= reach * 1.4);
+    const whole = inside.filter(([, name]) => name.length === 1);
+    const levels = inside.length > 6 && whole.length > 1 ? whole : inside; // 挤的时候不画带加减号的
     const path = (key) => points.map((t, i) => `${x(i)},${y(t[key])}`).join(' ');
 
     // 列太窄时数字会挤在一起，只标最高、最低和最近的一学期
     const gpas = points.map((t) => t.gpa);
     const telling = new Set([gpas.indexOf(Math.max(...gpas)), gpas.indexOf(Math.min(...gpas)), last]);
     const labelled = (i) => step >= 44 || telling.has(i);
-    const tick = ({ short }, i) => (step >= 44 || i % 2 === last % 2 ? short : '');
+    // 认不出的学期名是原样给过来的，很长，只写最近一学期的，靠右边写
+    const long = points.some((t) => t.short.length > 5);
+    const tick = ({ short }, i) => ((long ? i === last : step >= 44 || i % 2 === last % 2) ? short : '');
+    const under = (i, line, text) =>
+      s('text', { x: long ? SIDE + step * points.length : x(i), y: FLOOR + line, 'text-anchor': long ? 'end' : 'middle' }, text);
 
     // 数字标在点的哪一边（-1 是上面）：先背对累计线；那边有陡线经过、另一边又空着，就换过去
     const side = (t, i) => {
@@ -83,7 +89,7 @@ export function trend(semesters, scale) {
       const gap = Math.abs(y(t.cumulative) - y(t.gpa));
       const crossed = (way) =>
         [points[i - 1], points[i + 1]].some((next) => next && ((y(next.gpa) - y(t.gpa)) * way) / step > 0.5);
-      return crossed(away) && !crossed(-away) && (gap < 8 || gap > 34) ? -away : away;
+      return crossed(away) && !crossed(-away) && (gap < 8 || gap > 26) ? -away : away;
     };
 
     const bands = points.map((_, i) => s('rect', { class: 'band', x: x(i) - step / 2, y: 0, width: step, height: FLOOR }));
@@ -97,21 +103,20 @@ export function trend(semesters, scale) {
         'aria-label': `学期绩点：${points.map((t) => `${t.name} ${fixed(t.gpa)}`).join('，')}`,
       },
       bands,
-      rules(points.length, step, SIDE),
+      s('line', { class: 'base', x1: SIDE, x2: SIDE + step * points.length, y1: FLOOR, y2: FLOOR }),
       levels.map(([, name, point]) => [
-        s('line', { class: 'level', x1: SIDE, x2: SIDE + step * points.length, y1: y(point), y2: y(point) }),
-        s('text', { class: 'small', x: 0, y: y(point) + 5 }, `${name} ${point.toFixed(1)}`),
+        s('line', { x1: SIDE, x2: SIDE + step * points.length, y1: y(point), y2: y(point) }),
+        s('text', { x: 0, y: y(point) + 4 }, `${name} ${point.toFixed(1)}`),
       ]),
-      s('polyline', { class: 'term', points: path('gpa') }),
       s('polyline', { class: 'running', points: path('cumulative') }),
-      s('text', { x: x(last) + 14, y: y(points[last].cumulative) + 5 }, fixed(points[last].cumulative)),
+      s('polyline', { class: 'term', points: path('gpa') }),
+      s('text', { x: x(last) + 12, y: y(points[last].cumulative) + 4 }, fixed(points[last].cumulative)),
       points.map((t, i) => [
         s('circle', { class: t.released < t.courses ? 'dot partial' : 'dot', cx: x(i), cy: y(t.gpa), r: 5 }),
         labelled(i) &&
-          s('text', { class: 'value', x: x(i), y: y(t.gpa) + (side(t, i) < 0 ? -14 : 26), 'text-anchor': 'middle' }, fixed(t.gpa)),
-        s('text', { x: x(i), y: FLOOR + 24, 'text-anchor': 'middle' }, tick(t, i)),
-        t.released < t.courses &&
-          s('text', { class: 'small', x: x(i), y: FLOOR + 43, 'text-anchor': 'middle' }, `还差${count(t.courses - t.released)}`),
+          s('text', { class: 'value', x: x(i), y: y(t.gpa) + (side(t, i) < 0 ? -12 : 22), 'text-anchor': 'middle' }, fixed(t.gpa)),
+        under(i, 21, tick(t, i)),
+        t.released < t.courses && (!long || i === last) && under(i, 39, `还差${count(t.courses - t.released)}`),
       ]),
     );
     const columns = points.map((t, i) => ({ left: x(i) - step / 2, right: x(i) + step / 2, y: y(t.gpa) }));
@@ -128,15 +133,15 @@ export function trend(semesters, scale) {
 
 // ---- 等级分布 ----
 
-/** 每个等级一列，一门课一格，数得过来；没看过的那几门是红的，排在最上面。 */
+/** 每个等级一列，一门课一格，数得过来；没看过的那几门颜色深，排在最上面。 */
 export function distribution(courses, scale, fresh) {
   const isNew = (course) => fresh.ids.has(course.id);
   const named = (course) => course.name + (isNew(course) ? '（新）' : '');
   const bars = byLetter(courses, scale).map((bar) => ({ ...bar, list: [...bar.list].sort((a, b) => isNew(b) - isNew(a)) }));
   const most = Math.max(...bars.map((bar) => bar.list.length));
   // 一格连同缝隙的高度。取整，缝隙才会一样宽；图的高度跟着最高的一列走
-  const cell = Math.max(Math.floor(Math.min(34, (FLOOR - 30) / most)), 2);
-  const floor = Math.max(cell * most + 30, 120);
+  const cell = Math.max(Math.floor(Math.min(22, (FLOOR - 24) / most)), 2);
+  const floor = Math.max(cell * most + 24, 90);
   const others = courses.filter((course) => !course.letter);
   const note =
     others.length > 0 &&
@@ -152,7 +157,7 @@ export function distribution(courses, scale, fresh) {
   function draw(width) {
     const step = width / bars.length;
     const gap = cell > 5 ? 2 : 1;
-    const thick = Math.round(Math.min(30, step * 0.62));
+    const thick = Math.round(Math.min(32, step * 0.6));
     const x = (i) => step * (i + 0.5);
     const bands = bars.map((_, i) => s('rect', { class: 'band', x: step * i, y: 0, width: step, height: floor }));
     const svg = s(
@@ -165,7 +170,7 @@ export function distribution(courses, scale, fresh) {
         'aria-label': `等级分布：${bars.filter((b) => b.list.length).map((b) => `${b.name} ${b.list.length} 门`).join('，')}`,
       },
       bands,
-      rules(bars.length, step, 0, floor),
+      s('line', { class: 'base', x1: 0, x2: width, y1: floor, y2: floor }),
       bars.map(({ list, name, range }, i) => [
         list.map((course, k) =>
           s('rect', {
@@ -177,9 +182,9 @@ export function distribution(courses, scale, fresh) {
           }),
         ),
         list.length > 0 &&
-          s('text', { class: 'value', x: x(i), y: floor - cell * list.length - 8, 'text-anchor': 'middle' }, list.length),
-        s('text', { x: x(i), y: floor + 24, 'text-anchor': 'middle' }, name),
-        s('text', { class: 'small', x: x(i), y: floor + 43, 'text-anchor': 'middle' }, step < 46 ? '' : range),
+          s('text', { class: 'value', x: x(i), y: floor - cell * list.length - 7, 'text-anchor': 'middle' }, list.length),
+        s('text', { class: 'name', x: x(i), y: floor + 21, 'text-anchor': 'middle' }, name),
+        s('text', { x: x(i), y: floor + 39, 'text-anchor': 'middle' }, step < 46 ? '' : range),
       ]),
     );
     const columns = bars.map((bar, i) => ({ left: step * i, right: step * (i + 1), y: floor - cell * bar.list.length }));
@@ -195,11 +200,6 @@ export function distribution(courses, scale, fresh) {
 }
 
 // ---- 公用 ----
-
-const rules = (columns, step, left = 0, floor = FLOOR) => [
-  Array.from({ length: columns - 1 }, (_, i) => left + step * (i + 1)).map((x) => s('line', { x1: x, x2: x, y1: 0, y2: floor })),
-  s('line', { class: 'base', x1: left, x2: left + step * columns, y1: floor, y2: floor }),
-];
 
 /** 按容器实际宽度重画，文字不会跟着缩放。量的是一条没有高度的线，画图撑高容器不会再惊动它。 */
 function responsive(draw) {
