@@ -53,7 +53,8 @@ analysis = Analysis(
     pathex=[str(SOURCE)],
     # 源码也带上：放到服务器上运行时，装过去的就是它
     datas=[*collect_data_files("ruc_score", include_py_files=True), *components],
-    hiddenimports=collect_submodules("ruc_score"),
+    # asyncssh 的加密算法是运行时才加载的，PyInstaller 看不出来
+    hiddenimports=[*collect_submodules("ruc_score"), *collect_submodules("asyncssh")],
     excludes=["doctest", "pdb", "pydoc", "setuptools", "tkinter", "unittest", "webview"],
 )
 executable = EXE(

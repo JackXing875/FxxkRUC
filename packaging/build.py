@@ -18,6 +18,7 @@ from pathlib import Path
 
 import tomlkit
 from packaging.requirements import Requirement
+from packaging.utils import canonicalize_name
 
 ROOT = Path(__file__).resolve().parent.parent
 BUILD = ROOT / "build"
@@ -77,16 +78,26 @@ def bundled() -> set[str]:
     """用到的 Python 包：本项目的依赖，以及依赖的依赖。"""
     text = (ROOT / "pyproject.toml").read_text(encoding="utf-8")
     project = tomlkit.parse(text).unwrap()["project"]
-    waiting = [*project["dependencies"], *project["optional-dependencies"]["desktop"]]
+    direct = [*project["dependencies"], *project["optional-dependencies"]["desktop"]]
+    waiting = needed(direct, set())
     found: set[str] = set()
     while waiting:
-        needed = Requirement(waiting.pop())
-        name = needed.name.lower().replace("_", "-")
-        wanted = needed.marker is None or needed.marker.evaluate({"extra": ""})
-        if wanted and name not in found | BORROWED:
+        one = waiting.pop()
+        name = canonicalize_name(one.name)
+        if name not in found | BORROWED:
             found.add(name)
-            waiting += metadata.requires(name) or []
+            waiting += needed(metadata.requires(name) or [], one.extras)
     return found
+
+
+def needed(lines: list[str], extras: set[str]) -> list[Requirement]:
+    """在这台电脑上用得到的。``extras`` 是另外要的可选组件，例如 ``asyncssh[bcrypt]`` 里的。"""
+    wanted = [Requirement(line) for line in lines]
+    return [
+        one
+        for one in wanted
+        if one.marker is None or any(one.marker.evaluate({"extra": e}) for e in ("", *extras))
+    ]
 
 
 def license_of(package: metadata.Distribution) -> str:

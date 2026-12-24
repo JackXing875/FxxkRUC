@@ -14,6 +14,7 @@ import subprocess
 import sys
 import tempfile
 import time
+import urllib.error
 import urllib.request
 import winreg
 from collections.abc import Callable
@@ -62,6 +63,10 @@ def walk(profile: Path, program: Path) -> None:
     check(state["autostart"], "设置里显示没有开机自启")
     print("  版本", state["version"])
     check((data / "config.toml").exists(), "第一次启动没有写好默认设置")
+    # 这个端口上什么也没有，能说清楚连不上，就说明连接服务器要用的组件都在
+    nobody = {"address": "127.0.0.1", "port": "1", "user": "root"}
+    answer = ask(first["url"], "POST", "/api/server/look", nobody)
+    check("127.0.0.1:1" in answer.get("error", ""), f"连接服务器的组件不对：{answer}")
 
     step("正在运行时升级")
     run(SETUP, *QUIET)
@@ -108,11 +113,19 @@ def window(data: Path) -> str:
     return str(wait(seen, "窗口没有打开"))
 
 
-def ask(url: str, method: str, path: str) -> Any:
-    request = urllib.request.Request(url + path, method=method, headers={"X-RUC-Score": "1"})
+def ask(url: str, method: str, path: str, body: dict[str, str] | None = None) -> Any:
+    """面板的回答。它说做不了的话，返回的是原因。"""
+    headers = {"X-RUC-Score": "1", "Content-Type": "application/json"}
+    data = json.dumps(body).encode() if body else None
+    request = urllib.request.Request(url + path, data, headers, method=method)
     direct = urllib.request.build_opener(urllib.request.ProxyHandler({}))
-    with direct.open(request, timeout=10) as reply:
-        return json.load(reply)
+    try:
+        with direct.open(request, timeout=30) as reply:
+            return json.load(reply)
+    except urllib.error.HTTPError as exc:
+        if exc.code != 400:
+            raise
+        return json.load(exc)
 
 
 def registered(key: str, name: str) -> str:
