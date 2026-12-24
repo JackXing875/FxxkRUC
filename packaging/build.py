@@ -2,7 +2,7 @@
 
 需要 Windows、Python 3.13 和 Inno Setup 6.7 以上，最好在新建的虚拟环境里::
 
-    pip install --require-hashes -r packaging/requirements.txt
+    pip install --no-deps --require-hashes -r packaging/requirements.txt
     python packaging/build.py
 """
 
