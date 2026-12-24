@@ -139,6 +139,62 @@ def test_wrong_password_shows_the_reason_and_allows_another_try(
     assert pending.submit(ruc.username, ruc.password, "8333").username == ruc.username
 
 
+# ---- 记住密码 ----
+
+
+@pytest.fixture
+def remembered(ruc: FakeRuc, service: LoginService) -> LoginService:
+    """用密码登录过，并且勾选了记住密码。"""
+    pending = service.start_password()
+    pending.captcha()
+    pending.submit(ruc.username, ruc.password, "8333", remember=True)
+    return service
+
+
+def test_remembered_password_only_needs_the_captcha(ruc: FakeRuc, remembered: LoginService) -> None:
+    ruc.expire_everything()
+    pending = remembered.start_password()
+    assert pending.saved and pending.saved.username == ruc.username
+    pending.captcha()
+    with pytest.raises(LoginFailed, match="验证码错误"):
+        pending.submit_saved("0000")
+    pending.captcha()
+    assert pending.submit_saved("8333").method == "password"
+    assert ruc.logins[-1]["password"] == ruc.password
+    state = remembered.store.load()
+    assert state.credentials == pending.saved  # 填错过验证码，也还记着
+    assert ruc.password not in repr(state)
+
+
+@pytest.mark.parametrize("how", ["logout", "forget_password", "typed", "switched"])
+def test_saved_password_is_deleted(ruc: FakeRuc, remembered: LoginService, how: str) -> None:
+    if how == "typed":  # 重新输入了一遍，这次没有勾选
+        pending = remembered.start_password()
+        pending.captcha()
+        pending.submit(ruc.username, ruc.password, "8333")
+    elif how == "switched":
+        wechat = remembered.start_wechat(switch=True)
+        ruc.confirm(wechat.link, "2023209999")
+        wechat.poll()
+    else:
+        getattr(remembered, how)()
+    assert remembered.store.load().credentials is None
+    with pytest.raises(LoginFailed, match="没有保存过密码"):
+        remembered.start_password().submit_saved("8333")
+
+
+def test_saved_password_is_not_offered_for_another_account(remembered: LoginService) -> None:
+    assert remembered.start_password(switch=True).saved is None
+
+
+def test_password_deleted_in_another_window_stays_deleted(remembered: LoginService) -> None:
+    pending = remembered.start_password()
+    pending.captcha()
+    remembered.forget_password()
+    pending.submit_saved("8333")
+    assert remembered.store.load().credentials is None
+
+
 # ---- 粘贴 token、导入会话 ----
 
 

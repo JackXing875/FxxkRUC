@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+import base64
+import json
 import os
 import subprocess
 import sys
@@ -16,6 +18,7 @@ from ruc_score.diff import Change, FieldChange
 from ruc_score.errors import ConfigError, StateError
 from ruc_score.models import Course, Rank, Snapshot
 from ruc_score.storage import (
+    Credentials,
     HistoryEntry,
     State,
     StateStore,
@@ -40,6 +43,7 @@ def test_state_round_trip(store: StateStore) -> None:
     state = State(
         session=Session(cookies=[{"name": "TGC", "expires": 5}], token="t", username="42"),
         owner="42",
+        credentials=Credentials("42", "hunter2"),
         snapshot=Snapshot(1.0, courses=(course,), rank=Rank("12")),
         history=[HistoryEntry(1.0, [change], 3.5, 3.6)],
         unsent={"pushplus": [change]},
@@ -54,9 +58,11 @@ def test_missing_file_is_an_empty_state(store: StateStore) -> None:
 
 
 def test_nothing_readable_reaches_the_disk(store: StateStore) -> None:
-    store.save(State(owner="2023200001", last_error="数学 90"))
+    secret = Credentials("2023200001", "hunter2")
+    store.save(State(owner="2023200001", credentials=secret, last_error="数学 90"))
     blob = store.path.read_bytes()
     assert b"2023200001" not in blob
+    assert b"hunter2" not in blob
     assert "数学".encode() not in blob
     if os.name == "posix":
         assert store.path.stat().st_mode & 0o077 == 0
@@ -187,3 +193,10 @@ def test_session_can_be_carried_to_the_cloud() -> None:
         import_session(Vault("another-key-0123456789"), text)
     with pytest.raises(StateError):
         import_session(Vault(KEY), text[:-7])
+
+
+def test_exported_session_suits_older_versions() -> None:
+    """云端的程序可能是早些时候的版本，遇到不认识的字段会出错。"""
+    text = export_session(Vault(KEY), Session(silent_at=5.0), "42")
+    data = json.loads(Vault(KEY).open(base64.urlsafe_b64decode(text)))
+    assert "silent_at" not in data["session"]

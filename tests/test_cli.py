@@ -69,6 +69,33 @@ def test_wechat_login_shows_a_scannable_link(run, ruc: FakeRuc, monkeypatch) -> 
     assert f"登录成功：{ruc.name}（{ruc.username}）" in output
 
 
+def test_password_login_can_be_remembered(run, ruc: FakeRuc, config: Config, monkeypatch) -> None:
+    def answer(*answers: str | bool) -> None:
+        coming = iter(answers)
+        for question in ("prompt", "confirm"):
+            monkeypatch.setattr(cli.click, question, lambda *_, **__: next(coming))
+
+    opened: list[Path] = []
+    monkeypatch.setattr(cli.click, "launch", lambda path: opened.append(Path(path)))
+
+    answer(ruc.username, ruc.password, True, "8333")  # 学工号、密码、要记住、验证码
+    assert f"登录成功：{ruc.name}" in run("login", "--password")[1]
+    answer(True, "8333")  # 用保存的密码、验证码
+    assert f"登录成功：{ruc.name}" in run("login", "--password")[1]
+    assert "重新登录只用填验证码" in run("status")[1]
+    answer(False, ruc.username, ruc.password, False, "8333")  # 重新输入，不再记住
+    assert run("login", "--password")[0] == 0
+    assert config.store().load().credentials is None
+    assert [path.exists() or path.parent.exists() for path in opened] == [False] * 3
+
+
+def test_logout(run, signed_in: LoginService) -> None:
+    run("check")
+    assert run("logout") == (0, "已退出登录，成绩记录还在\n")
+    assert "未登录" in run("status")[1]
+    assert run("show")[0] == 0
+
+
 def test_check_show_and_export(run, signed_in: LoginService, tmp_path: Path) -> None:
     assert run("check") == (0, "首次运行，已记录 2 门课程\n")
     output = run("show")[1]

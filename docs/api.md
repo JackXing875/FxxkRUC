@@ -12,7 +12,9 @@ RUC-Score 用到的登录流程和接口，2026 年 12 月整理，全部来自�
 2. 没有登录过就停在 `/cas/login`；已经登录就直接跳回教务系统。
 3. 回到教务系统后，Cookie `token` 里是一个 JWT，之后的请求都带着它。前端把它移到了 `localStorage.qzdatasoft`。
 
-所以只要 `cas.ruc.edu.cn` 的 Cookie 还有效，重新走一遍第 1 步就能拿到新 token，不需要再输密码。
+所以只要 `cas.ruc.edu.cn` 的 Cookie 还有效，重新走一遍第 1 步就能拿到新 token，不需要再登录。
+
+教务系统的 token 和这个 Cookie 各有各的有效期。程序开着时会不断换新 token，用不到 Cookie；电脑睡眠久了 token 失效，才靠 Cookie 恢复。
 
 ### 微信
 

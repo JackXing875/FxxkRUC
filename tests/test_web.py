@@ -23,6 +23,7 @@ import ruc_score.web as web
 from conftest import Clock, Inbox
 from fake_ruc import FakeRuc, course, summary
 from ruc_score import settings
+from ruc_score.client import Session
 from ruc_score.config import Config, load_config
 from ruc_score.errors import ConfigError
 from ruc_score.models import Course, Semester, Snapshot, Student
@@ -111,9 +112,12 @@ def test_other_host_names_are_refused(client: FlaskClient) -> None:
     assert client.get("/api/state", headers={"Host": "127.0.0.1:8765"}).status_code == 200
 
 
-@pytest.mark.parametrize("path", ["check", "seen", "logout", "login/wechat", "notify/test"])
+@pytest.mark.parametrize(
+    "path", ["check", "seen", "logout", "login/wechat", "login/saved", "notify/test"]
+)
 def test_changes_need_the_panel_header(client: FlaskClient, path: str) -> None:
     assert client.post(f"/api/{path}", json={}).status_code == 403
+    assert client.delete(f"/api/{path}").status_code == 403
 
 
 def test_exposed_panel_asks_for_a_token(monitor: Monitor, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -188,6 +192,50 @@ def test_password_login(client: FlaskClient, ruc: FakeRuc, panel: Panel) -> None
     state = panel.monitor.store.load()
     assert state.session and state.session.method == "password"
     assert ruc.password not in json.dumps(state.to_dict())
+
+
+def test_saved_password_leaves_only_the_captcha(
+    client: FlaskClient, ruc: FakeRuc, panel: Panel
+) -> None:
+    replies: list[Any] = []
+
+    def call(path: str, body: dict[str, Any] | None = None, method: str = "POST") -> Any:
+        reply = client.open(f"/api/{path}", method=method, headers=HEADERS, json=body or {})
+        replies.append(reply.text)
+        return reply.json
+
+    def account() -> Any:
+        return call("state", method="GET")["account"]
+
+    assert call("login/password/start")["saved"] == ""
+    typed = {"username": ruc.username, "password": ruc.password, "captcha": "8333"}
+    assert call("login/password", {**typed, "remember": "on"})["done"]
+    assert (account()["password_saved"], account()["expiring"]) == (True, False)
+
+    assert call("login/password/start")["saved"] == ruc.username
+    assert call("login/saved", {"captcha": "0000"})["error"] == "验证码错误"
+    call("login/captcha")
+    assert call("login/saved", {"captcha": "8333"}) == {"done": True, "name": "测试同学"}
+    assert len(ruc.logins) == 3
+    assert not any(ruc.password in text for text in replies), "密码只进不出"
+
+    assert call("login/saved", method="DELETE") == {"ok": True}
+    assert (account()["password_saved"], account()["method"]) == (False, "password")
+    call("login/password/start")
+    assert "没有保存过密码" in call("login/saved", {"captcha": "8333"})["error"]
+
+
+def test_panel_offers_to_renew_a_login_that_is_running_out(
+    client: FlaskClient, panel: Panel, clock: Clock
+) -> None:
+    cookie = {"name": "TGC", "expires": clock.now + 25 * 3600}
+    with panel.monitor.store.update() as state:
+        state.session = Session(cookies=[cookie], method="password", silent_at=clock.now)
+    offers = []
+    for _ in range(3):  # 还有 25 小时、还有 5 小时、过了 15 小时
+        offers.append(client.get("/api/state").json["account"]["expiring"])
+        clock.forward(20 * 3600)
+    assert offers == [False, True, True]
 
 
 def test_another_account_needs_confirmation(

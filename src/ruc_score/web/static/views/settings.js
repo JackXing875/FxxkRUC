@@ -173,14 +173,21 @@ export default function settings(root, actions) {
     if (!current) {
       return group('账号', h('h3', null, '还没有登录'), h('p', { class: 'hint' }, '登录教务系统之后才能查分。'), h('div', { class: 'row' }, button('登录', actions.login)));
     }
-    const { expires_at: expires, id, login_at: at, major, method, name } = current;
+    const { expires_at: expires, id, login_at: at, major, method, name, password_saved: remembered } = current;
     return group(
       '账号',
       h('h3', null, name),
       h('p', { class: 'hint' }, [id, major].filter(Boolean).join('，')),
       h('p', { class: 'hint' }, `${when(at)} 用${METHODS[method] ?? method}登录`, expires && `${since('，自动登录到', expires)} 为止`),
-      h('div', { class: 'row' }, button('重新登录', actions.login), button('退出登录', busy(actions.logout))),
-      h('p', { class: 'hint' }, clauses('退出只会清除本机保存的登录信息，成绩记录还在。')),
+      remembered && h('p', { class: 'hint' }, clauses('记住了密码，重新登录时只用填验证码。')),
+      h(
+        'div',
+        { class: 'row' },
+        button('重新登录', actions.login),
+        button('退出登录', busy(actions.logout)),
+        remembered && button('删除密码', busy(actions.forget)),
+      ),
+      h('p', { class: 'hint' }, clauses(`退出只会清除本机保存的登录信息${remembered ? '和密码' : ''}，成绩记录还在。`)),
     );
   }
 

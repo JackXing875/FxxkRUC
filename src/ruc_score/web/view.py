@@ -21,14 +21,14 @@ def build(monitor: Monitor, *, demo: bool) -> dict[str, Any]:
         "version": __version__,
         "demo": demo,
         "scale": SCALE,
-        "account": _account(state),
+        "account": _account(state, monitor.now()),
         "monitor": _monitor(monitor, state),
         "grades": _grades(state.snapshot) if state.snapshot else None,
         "history": [_entry(entry, state) for entry in reversed(state.history[-HISTORY_SHOWN:])],
     }
 
 
-def _account(state: State) -> dict[str, Any] | None:
+def _account(state: State, now: float) -> dict[str, Any] | None:
     session = state.session
     if session is None:
         return None
@@ -41,6 +41,8 @@ def _account(state: State) -> dict[str, Any] | None:
         "method": session.method,
         "login_at": session.login_at,
         "expires_at": session.cas_expires_at,
+        "expiring": session.needs_renewal(now),
+        "password_saved": state.credentials is not None,
     }
 
 

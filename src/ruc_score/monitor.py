@@ -306,6 +306,21 @@ class Monitor:
 
     # ---- 登录失效 ----
 
+    def _remind_to_renew(self) -> None:
+        """自动登录快到期了，提前说一声，本人可以挑方便的时候续期。"""
+        state, now = self.store.load(), self._clock()
+        session = state.session
+        if not session or state.renewal_notified or not session.needs_renewal(now):
+            return
+        if not self.config.monitor.is_active(now):
+            return
+        where = "打开面板，点「续期」" if self.attended else "运行 `ruc-score login --password`"
+        what = "填一次验证码" if state.credentials else "用密码登录一次"
+        how = f"{where}，{what}，又能用 7 天。"
+        if self._tell(messages.login_expiring(session.cas_expires_at or now, how)):
+            with self.store.update() as latest:
+                latest.renewal_notified = not _has_newer_login(latest, state)
+
     def _logged_in_elsewhere(self, used: State) -> bool:
         """检查期间，本人是否已经在面板或另一个终端里登录好了。"""
         return _has_newer_login(self.store.load(), used)
@@ -373,6 +388,8 @@ class Monitor:
             try:
                 result = self._turn(manual)
                 self.trouble = ""
+                if result.ok:
+                    self._remind_to_renew()
                 self._rest(result, on_result)
                 self._stumbles, self._alarmed = 0, False
             except Exception as exc:

@@ -145,9 +145,14 @@ def render_qrcode(code: segno.QRCode) -> str:
 
 
 def _login_password(service: LoginService, switch: bool) -> Session:
-    username = click.prompt("学工号")
-    password = click.prompt("密码（不会保存）", hide_input=True)
     pending = service.start_password(switch=switch)
+    saved = pending.saved
+    if saved and not click.confirm(f"用保存的密码登录 {saved.username}？", default=True):
+        saved = None
+    if not saved:
+        username = click.prompt("学工号")
+        password = click.prompt("密码", hide_input=True)
+        remember = click.confirm("记住密码，以后只填验证码？能登录这台电脑的人可以解开它")
     captcha = ""
     if pending.needs_captcha:
         path = Path(tempfile.mkdtemp(prefix="ruc-score-")) / "captcha.jpg"
@@ -156,7 +161,17 @@ def _login_password(service: LoginService, switch: bool) -> Session:
         captcha = click.prompt(f"验证码（图片已打开，路径 {path}）")
         path.unlink(missing_ok=True)
         path.parent.rmdir()
-    return pending.submit(username, password, captcha)
+    if saved:
+        return pending.submit_saved(captcha)
+    return pending.submit(username, password, captcha, remember=remember)
+
+
+@cli.command()
+def logout() -> None:
+    """退出登录，保存的密码也一起删掉。成绩记录保留。"""
+    config = load_config()
+    LoginService(config, config.store()).logout()
+    console.print("已退出登录，成绩记录还在")
 
 
 # ---- 监控 ----
@@ -323,6 +338,8 @@ def _status_rows(config: Config, state: State) -> list[tuple[str, str]]:
             rows.append(("教务 token 到期", clock(session.token_expires_at, date=True)))
         if session.cas_expires_at:
             rows.append(("自动登录到期", clock(session.cas_expires_at, date=True)))
+        if state.credentials:
+            rows.append(("密码", "已保存，重新登录只用填验证码"))
     checked = clock(state.last_success_at, date=True) if state.last_success_at else "从未"
     rows.append(("最近成功查分", checked))
     if state.last_error:

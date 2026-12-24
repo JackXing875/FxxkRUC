@@ -73,20 +73,26 @@ class Panel:
         with self._login:
             pending = self.monitor.login.start_password(switch=switch)
             self._pending = pending
-            return {"captcha": _captcha(pending)}
+            saved = pending.saved.username if pending.saved else ""
+            return {"captcha": _captcha(pending), "saved": saved}
 
     def refresh_captcha(self) -> dict[str, Any]:
         with self._login:
             return {"captcha": _captcha(self._password_login())}
 
-    def submit_password(self, username: str, password: str, captcha: str) -> dict[str, Any]:
+    def submit_password(
+        self, username: str, password: str, captcha: str, *, remember: bool
+    ) -> dict[str, Any]:
         with self._login:
-            return self._logged_in(self._password_login().submit(username, password, captcha))
+            pending = self._password_login()
+            return self._logged_in(pending.submit(username, password, captcha, remember=remember))
+
+    def submit_saved(self, captcha: str) -> dict[str, Any]:
+        with self._login:
+            return self._logged_in(self._password_login().submit_saved(captcha))
 
     def logout(self) -> None:
-        """只清除本机保存的登录态，成绩记录保留。"""
-        with self.monitor.store.update() as state:
-            state.session = None
+        self.monitor.login.logout()
         self.monitor.cancel_prompt.set()
 
     def _password_login(self) -> PendingPassword:

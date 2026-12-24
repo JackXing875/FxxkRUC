@@ -16,7 +16,7 @@ from ruc_score.errors import (
     NetworkError,
     StateError,
 )
-from ruc_score.storage import State, StateStore, import_session
+from ruc_score.storage import Credentials, State, StateStore, import_session
 
 
 class LoginService:
@@ -46,6 +46,15 @@ class LoginService:
         """直接使用从浏览器里复制出来的教务 token。"""
         return self.finish(self.client(), token.strip().strip('"'), "token", switch)
 
+    def forget_password(self) -> None:
+        with self.store.update() as state:
+            state.credentials = None
+
+    def logout(self) -> None:
+        """清除保存的登录态和密码，成绩记录保留。"""
+        with self.store.update() as state:
+            state.session = state.credentials = None
+
     def finish(self, client: RucClient, token: str, method: str, switch: bool = False) -> Session:
         client.adopt(token, method)
         session = client.export()
@@ -60,6 +69,7 @@ class LoginService:
             state.session = session
             state.owner = session.username
             state.login_prompted_at = None
+            state.renewal_notified = False
             state.last_error = ""
             state.busy_until = 0.0
         return session
@@ -76,6 +86,7 @@ class LoginService:
                 raise StateError("RUC_SCORE_SESSION 属于另一个学号，与现有记录不一致")
             state.session, state.owner = session, owner
             state.login_prompted_at = None
+            state.renewal_notified = False
         return True
 
 
@@ -141,7 +152,10 @@ class PendingWeChat:
 
 
 class PendingPassword:
-    """等待输入密码和验证码的登录。密码只在提交的瞬间经过内存，不会保存。"""
+    """等待输入密码和验证码的登录。
+
+    验证码总是由本人填写。密码默认只在提交的瞬间经过内存，本人要求保存时才加密存下来。
+    """
 
     def __init__(
         self, service: LoginService, client: RucClient, page: LoginPage, switch: bool
@@ -150,6 +164,8 @@ class PendingPassword:
         self._client = client
         self._page = page
         self._switch = switch
+        self.saved = None if switch else service.store.load().credentials
+        """保存过的学工号和密码；换账号时用不上。"""
 
     @property
     def needs_captcha(self) -> bool:
@@ -158,7 +174,22 @@ class PendingPassword:
     def captcha(self) -> bytes:
         return self._client.cas.fetch_captcha()
 
-    def submit(self, username: str, password: str, captcha: str) -> Session:
+    def submit_saved(self, captcha: str) -> Session:
+        """用保存的学工号和密码登录。"""
+        if not self.saved:
+            raise LoginFailed("没有保存过密码，请输入学工号和密码")
+        return self._submit(self.saved.username, self.saved.password, captcha)
+
+    def submit(
+        self, username: str, password: str, captcha: str, *, remember: bool = False
+    ) -> Session:
+        """``remember``：登录成功后保存学工号和密码；不要求保存时，以前存的也删掉。"""
+        session = self._submit(username, password, captcha)
+        with self._service.store.update() as state:
+            state.credentials = Credentials(username, password) if remember else None
+        return session
+
+    def _submit(self, username: str, password: str, captcha: str) -> Session:
         try:
             token = self._client.cas.login_with_password(self._page, username, password, captcha)
         except LoginFailed:

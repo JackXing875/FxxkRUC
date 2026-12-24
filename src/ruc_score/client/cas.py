@@ -5,9 +5,9 @@
 
 * **微信确认**：和登录页右侧的二维码是同一套流程。二维码里只是一个链接，
   既可以扫，也可以直接在微信里点开。
-* **密码**：由本人输入密码和验证码，勾选"7 天内自动登录"。
+* **密码**：由本人输入验证码，勾选"7 天内自动登录"。密码可以保存，这样只剩验证码要填。
 
-登录一次之后靠 CAS 的登录态静默换取教务 token，不需要保存密码。
+登录一次之后靠 CAS 的登录态静默换取教务 token。
 """
 
 from __future__ import annotations
@@ -195,7 +195,7 @@ class CasClient:
     def login_with_password(
         self, page: LoginPage, username: str, password: str, captcha: str
     ) -> str:
-        """提交本人输入的账号、密码和验证码。绝不自动重试，以免误触账号锁定。"""
+        """提交账号、密码和本人填的验证码。绝不自动重试，以免误触账号锁定。"""
         # 线上登录页并没有加载 security.js，浏览器此时提交的是明文（走 HTTPS）。
         # 这里跟随页面的实际行为：页面加密我们才加密。
         secret = rsa_encrypt(password, RSA_MODULUS) if page.encrypts_password else password

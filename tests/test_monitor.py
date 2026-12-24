@@ -400,6 +400,98 @@ def test_checking_does_not_overwrite_a_newer_login(ruc: FakeRuc, ready: Monitor)
     assert session.method == "password"
 
 
+# ---- 7 天快到了 ----
+
+
+def six_days_later(ruc: FakeRuc, monitor: Monitor, clock: Clock, *, remember: bool = True) -> None:
+    """用密码登录，然后时间来到到期前一小时。"""
+    pending = monitor.login.start_password()
+    pending.captcha()
+    session = pending.submit(ruc.username, ruc.password, "8333", remember=remember)
+    assert session.cas_expires_at
+    clock.now = session.cas_expires_at - 3600
+
+
+def watch(monitor: Monitor, turns: int) -> None:
+    """让常驻的循环转几圈。"""
+    seen: list[Result] = []
+
+    def on_result(result: Result) -> None:
+        seen.append(result)
+        if len(seen) == turns:
+            monitor.stop()
+        else:
+            monitor.check_soon()
+
+    monitor._stopping.clear()
+    monitor.watch(on_result)
+    assert all(result.ok for result in seen)
+
+
+@pytest.mark.parametrize(
+    ("attended", "remember", "hint"),
+    [
+        (True, True, "打开面板，点「续期」，填一次验证码"),
+        (False, False, "运行 ruc-score login --password，用密码登录一次"),
+    ],
+)
+def test_renewal_is_suggested_once_per_login(
+    ruc: FakeRuc,
+    ready: Monitor,
+    inbox: Inbox,
+    clock: Clock,
+    attended: bool,
+    remember: bool,
+    hint: str,
+) -> None:
+    ready.attended = attended
+    six_days_later(ruc, ready, clock, remember=remember)
+    ruc.expire_tokens()  # 电脑睡眠过，靠自动登录才恢复
+    inbox.broken = True
+    watch(ready, turns=2)
+    inbox.broken = False  # 没送达的要再发
+    watch(ready, turns=3)
+    assert inbox.titles == ["教务系统的登录快到期了"]
+    assert hint in inbox[0].text
+
+    six_days_later(ruc, ready, clock)
+    ruc.expire_tokens()
+    watch(ready, turns=1)
+    assert len(inbox) == 2
+
+
+def test_no_renewal_needed_while_the_token_keeps_going(
+    ruc: FakeRuc, ready: Monitor, inbox: Inbox, clock: Clock
+) -> None:
+    """程序一直开着，教务 token 一直续得上，就用不着自动登录，不必打扰本人。"""
+    six_days_later(ruc, ready, clock)
+    watch(ready, turns=2)
+    assert inbox == []
+
+
+def test_renewal_is_not_suggested_at_night(
+    ruc: FakeRuc, ready: Monitor, inbox: Inbox, clock: Clock, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    six_days_later(ruc, ready, clock)
+    ruc.expire_tokens()
+    monkeypatch.setattr(type(ready.config.monitor), "is_active", lambda *_: False)
+    watch(ready, turns=1)
+    assert inbox == []
+
+
+def test_saved_password_is_not_used_behind_the_students_back(
+    ruc: FakeRuc, ready: Monitor, inbox: Inbox, clock: Clock
+) -> None:
+    """登录过期后照样推送链接：验证码要本人填，不拿保存的密码去试。"""
+    six_days_later(ruc, ready, clock)
+    ruc.expire_everything()
+    ready.config.login.wait_minutes = 0
+    submitted = len(ruc.logins)
+    assert ready.check(prompt=True).status is Status.LOGIN_REQUIRED
+    assert len(ruc.logins) == submitted
+    assert inbox.titles == ["需要重新登录教务系统"]
+
+
 # ---- 循环与节奏 ----
 
 

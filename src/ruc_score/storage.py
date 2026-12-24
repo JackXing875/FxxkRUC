@@ -18,7 +18,7 @@ import tempfile
 import time
 import zlib
 from collections.abc import Iterator
-from dataclasses import dataclass, field
+from dataclasses import asdict, dataclass, field
 from pathlib import Path
 from threading import RLock
 from typing import Any
@@ -98,11 +98,20 @@ class HistoryEntry:
         return cls(data["at"], changes, data["gpa_before"], data["gpa_after"])
 
 
+@dataclass(frozen=True)
+class Credentials:
+    """本人同意保存的学工号和密码。只存在状态文件里，不写日志，也不随会话导出。"""
+
+    username: str
+    password: str = field(repr=False)
+
+
 @dataclass
 class State:
     session: Session | None = None
     owner: str = ""
     """绑定的学号。登录链接会推送到手机上，绑定后别人点了链接也登录不进来。"""
+    credentials: Credentials | None = None
     snapshot: Snapshot | None = None
     history: list[HistoryEntry] = field(default_factory=list)
     seen_at: float = 0.0
@@ -119,6 +128,8 @@ class State:
     failures: int = 0
     outage_notified: bool = False
     login_prompted_at: float | None = None
+    renewal_notified: bool = False
+    """这次登录快到期时，已经提醒过续期。"""
     evaluation_notified: bool = False
     busy_until: float = 0.0
     """本人正在使用教务系统，在此之前不要抢登录。"""
@@ -126,10 +137,11 @@ class State:
     """各渠道没能送达的变动，下次检查时补发。键和 :attr:`Notifier.channels` 的一致。"""
 
     def to_dict(self) -> dict[str, Any]:
-        data = {k: v for k, v in self.__dict__.items() if k not in {"session", "snapshot"}}
+        data = dict(self.__dict__)
         data["history"] = [h.to_dict() for h in self.history[-HISTORY_LIMIT:]]
         data["unsent"] = {k: [c.to_dict() for c in v] for k, v in self.unsent.items()}
         data["session"] = self.session.to_dict() if self.session else None
+        data["credentials"] = asdict(self.credentials) if self.credentials else None
         data["snapshot"] = self.snapshot.to_dict() if self.snapshot else None
         return data
 
@@ -137,10 +149,12 @@ class State:
     def from_dict(cls, data: dict[str, Any]) -> State:
         data = dict(data)
         session, snapshot = data.pop("session"), data.pop("snapshot")
+        credentials = data.pop("credentials", None)
         history = [HistoryEntry.from_dict(h) for h in data.pop("history")]
         unsent = {k: [Change.from_dict(c) for c in v] for k, v in data.pop("unsent").items()}
         return cls(
             session=Session.from_dict(session) if session else None,
+            credentials=Credentials(**credentials) if credentials else None,
             snapshot=Snapshot.from_dict(snapshot) if snapshot else None,
             history=history,
             unsent=unsent,
@@ -265,7 +279,9 @@ def _replace(source: Path, target: Path) -> None:
 
 
 def export_session(vault: Vault, session: Session, owner: str) -> str:
-    data = json.dumps({"session": session.to_dict(), "owner": owner}).encode()
+    carried = session.to_dict()
+    del carried["silent_at"]  # 只和这台电脑有关，云端的程序版本旧一些的话还不认识它
+    data = json.dumps({"session": carried, "owner": owner}).encode()
     return base64.urlsafe_b64encode(vault.seal(data)).decode()
 
 

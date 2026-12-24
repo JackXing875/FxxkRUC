@@ -27,6 +27,8 @@ log = logging.getLogger(__name__)
 
 RENEW_AFTER = 300
 """token 使用超过这么多秒就顺手续期。"""
+RENEWAL_NOTICE = 24 * 3600
+"""自动登录到期前多久提醒本人。"""
 
 
 @dataclass
@@ -44,6 +46,8 @@ class Session:
     """最近一次人工登录的时间。"""
     renewed_at: float = 0.0
     """最近一次续期或静默登录的时间。"""
+    silent_at: float = 0.0
+    """最近一次静默登录的时间；0 表示这次登录以来，教务 token 一直续得上，还没用到过。"""
     token_expires_at: float | None = None
 
     def to_dict(self) -> dict[str, Any]:
@@ -58,6 +62,15 @@ class Session:
         """CAS 登录态的过期时间；会话级 cookie 没有明确期限，返回 ``None``。"""
         expires = [c["expires"] for c in self.cookies if "TGC" in c["name"] and c["expires"]]
         return float(max(expires)) if expires else None
+
+    def needs_renewal(self, now: float) -> bool:
+        """CAS 登录态快到期或者已经到期，而且用得着它。
+
+        程序一直开着的话，教务 token 会不断续下去，用不到 CAS，也就不必打扰本人。
+        关机或睡眠过就会断，之后全靠它。
+        """
+        expires = self.cas_expires_at
+        return bool(self.silent_at and expires and expires - now <= RENEWAL_NOTICE)
 
 
 class RucClient:
@@ -104,7 +117,7 @@ class RucClient:
             except SessionExpired:
                 log.info("教务 token 已过期，尝试静默登录")
         self.jw.token = self.cas.exchange()
-        self.session.renewed_at = self._clock()
+        self.session.renewed_at = self.session.silent_at = self._clock()
         self._identify()
         log.info("静默登录成功")
 

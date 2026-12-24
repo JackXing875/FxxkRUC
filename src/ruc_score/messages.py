@@ -69,6 +69,18 @@ def login_needed(link: str, image: bytes, minutes: float) -> Compose:
     )
 
 
+def login_expiring(until: float, how: str) -> Compose:
+    at = datetime.fromtimestamp(until, CHINA)
+    return lambda _: _message(
+        "教务系统的登录快到期了",
+        [
+            f"自动登录 {at.month}月{at.day}日 {at:%H:%M} 到期，"
+            "之后电脑睡眠或关机久了，就要重新登录。",
+            how,
+        ],
+    )
+
+
 def login_expired_hint(how: str) -> Compose:
     return lambda _: _message(
         "需要重新登录教务系统",

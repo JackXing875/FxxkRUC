@@ -32,7 +32,7 @@ ruc-score login --password
 ruc-score keygen
 ```
 
-**`RUC_SCORE_SESSION`**：你的登录状态。运行下面的命令，按提示输入刚才的密钥，把输出的整段文字填进去：
+**`RUC_SCORE_SESSION`**：你的登录状态，不含密码。运行下面的命令，按提示输入刚才的密钥，把输出的整段文字填进去：
 
 ```
 ruc-score export-session

@@ -30,7 +30,9 @@ export default function overview(root, actions) {
     const today = new Date().toDateString();
     news([changes, term?.name, today], () => changes.length > 0 && h('ol', null, changes.map((one) => newsItem(one, term))));
     totals([grades, before], () => grades?.courses.length > 0 && totalsCard(grades, before));
-    notes([account?.id, demo, monitor.channels, monitor.undelivered, grades?.evaluation_pending], () => [
+    const expired = account?.expires_at < Date.now() / 1000;
+    notes([account, expired, today, demo, monitor.channels, monitor.undelivered, grades?.evaluation_pending], () => [
+      account?.expiring && !needsLogin(account, monitor) && renewal(account, expired, actions),
       grades?.evaluation_pending &&
         note('有课没评教', '成绩被教务系统藏起来了。', link(SCORE_PAGE, '去评教')),
       monitor.undelivered &&
@@ -75,6 +77,13 @@ const link = (href, text) =>
   h('a', { href, ...(href.startsWith('#') ? {} : { target: '_blank', rel: 'noreferrer' }) }, text);
 
 const note = (title, detail, action) => h('p', null, h('b', null, title), h('span', null, detail), action);
+
+/** 密码登录能用 7 天。到期后教务系统的登录还在，不会马上断，电脑睡一次就断了。 */
+function renewal({ expires_at: expires }, expired, actions) {
+  const title = expired ? '自动登录到期了' : '登录快到期了';
+  const detail = `${expired ? '现在还查得了' : since('自动登录到', expires)}，之后电脑睡眠或关机久了，就要重新登录。`;
+  return note(title, detail, h('button', { id: 'renew', class: 'quiet', onclick: actions.login }, '续期'));
+}
 
 const needsLogin = (account, { activity, status }) =>
   account && (activity === 'awaiting_login' || (status === 'login_required' && activity !== 'checking'));

@@ -149,7 +149,16 @@ def create_app(panel: Panel) -> Flask:
     def submit_password() -> Response:
         body = _body()
         fields = (str(body.get(name, "")) for name in ("username", "password", "captcha"))
-        return jsonify(panel.submit_password(*fields))
+        return jsonify(panel.submit_password(*fields, remember=bool(body.get("remember"))))
+
+    @app.post("/api/login/saved")
+    def submit_saved() -> Response:
+        return jsonify(panel.submit_saved(str(_body().get("captcha", ""))))
+
+    @app.delete("/api/login/saved")
+    def forget_password() -> Response:
+        panel.monitor.login.forget_password()
+        return jsonify(ok=True)
 
     @app.post("/api/logout")
     def logout() -> Response:

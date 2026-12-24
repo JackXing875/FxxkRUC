@@ -196,7 +196,10 @@ details > :not(summary) { margin: 0 16px 16px; }
 .login form, .gate form { display: grid; gap: 14px; }
 .login form label, .gate form label { display: grid; gap: 4px; flex: 1; font-size: 14px; }
 .login form .row { align-items: flex-end; flex-wrap: nowrap; }
-.login .captcha { min-height: 38px; padding: 0 4px; background: #fff; }
+.login form .check { display: flex; align-items: center; gap: 10px; }
+.login .check + .hint { margin-top: -8px; }
+.login .known { display: flex; flex-wrap: wrap; align-items: baseline; justify-content: space-between; gap: 4px 16px; }
+.login .captcha { padding: 0 4px; background: #fff; }
 .login .captcha img { display: block; height: 32px; }
 .login .hint { font-size: 13px; }
 .login .row { margin-top: 14px; }

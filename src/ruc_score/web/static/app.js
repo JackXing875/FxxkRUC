@@ -41,6 +41,10 @@ const actions = {
     await api('logout', { method: 'POST' });
     await refresh();
   },
+  async forget() {
+    await api('login/saved', { method: 'DELETE' });
+    await refresh();
+  },
 };
 
 // ---- 数据 ----
