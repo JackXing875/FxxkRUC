@@ -73,7 +73,7 @@ host = "0.0.0.0"
 > [!WARNING]
 > 这样传输的内容没有加密，同一个网络里的人有可能看到。只在自己家里这样用，不要在校园网或公共 Wi-Fi 里用。
 
-在外网使用，一定要套上 HTTPS。以 [Caddy](https://caddyserver.com/) 为例，它会自动申请证书：
+在外网使用，一定要套上 HTTPS。服务器在中国大陆的话，域名要先备案，不然打不开。以 [Caddy](https://caddyserver.com/) 为例，它会自动申请证书：
 
 ```
 score.example.com {
