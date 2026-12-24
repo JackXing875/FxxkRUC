@@ -1,4 +1,5 @@
-import { api, busy, clauses, h, since, slot, tell, toast, when } from '../dom.js';
+import { api, busy, clauses, group, h, since, slot, tell, toast, when } from '../dom.js';
+import whereabouts from './server.js';
 
 const DETAILS = {
   full: ['完整', '出分了：古代汉语 88'],
@@ -35,11 +36,13 @@ window.mayClose = () => {
 export default function settings(root, actions) {
   root.append(h('header', { class: 'page' }, h('h1', null, '设置')));
   const account = slot(root);
+  const place = whereabouts(root, actions);
   const form = h('form', null, h('p', { class: 'loading' }, '正在读取'));
   const about = program(actions);
   root.append(form, about.node);
   form.addEventListener('submit', (event) => event.preventDefault());
   let failed = false;
+  let away; // 设置是从哪里读来的：换了地方运行，要重新读
   if (dirty()) show();
   else load();
 
@@ -199,14 +202,18 @@ export default function settings(root, actions) {
         button('退出登录', busy(actions.logout)),
         remembered && button('删除密码', busy(actions.forget)),
       ),
-      h('p', { class: 'hint' }, clauses(`退出只会清除本机保存的登录信息${remembered ? '和密码' : ''}，成绩记录还在。`)),
+      h('p', { class: 'hint' }, clauses(`退出只会清除保存的登录信息${remembered ? '和密码' : ''}，成绩记录还在。`)),
     );
   }
 
   return (state) => {
     account(state.account, () => showAccount(state.account));
+    place(state);
     about.update(state);
-    if (failed) { // 面板恢复了，重新读一次
+    const now = state.server?.phase === 'there' && state.server.link === 'ok';
+    const moved = away !== undefined && away !== now;
+    away = now;
+    if (failed || (moved && !dirty())) { // 面板恢复了，或者换了地方运行
       failed = false;
       load();
     }
@@ -222,7 +229,7 @@ function program(actions) {
     await api('app/autostart', { method: 'PUT', body: { on: startup.checked } });
     actions.refresh();
   }));
-  const toggle = h('div', { class: 'checks', hidden: true }, h('label', null, startup, '开机自动启动，不打开窗口，只在后台查分'));
+  const toggle = h('div', { class: 'checks', hidden: true }, h('label', null, startup, '开机自动启动，不打开窗口，只在后台运行'));
   const answer = h('div', { role: 'status' });
   let current;
   const update = async () => {
@@ -266,9 +273,6 @@ function report(found) {
     navigator.clipboard && h('button', { onclick: busy(copy) }, '复制结果'),
   ].filter(Boolean);
 }
-
-const group = (title, ...content) =>
-  h('section', { class: 'group' }, h('header', null, h('h2', null, title)), h('div', null, content));
 
 function numberInput(target, key, label, min, max) {
   const input = h('input', { type: 'number', min, max, step: 1, required: true, value: target[key], 'aria-label': label });

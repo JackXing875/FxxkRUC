@@ -29,6 +29,8 @@ classifiers = [
   "Topic :: Education",
 ]
 dependencies = [
+  "asyncssh[bcrypt]>=2.21",
+  "certifi>=2024.2",
   "click>=8.1",
   "cryptography>=42",
   "flask>=3.0",

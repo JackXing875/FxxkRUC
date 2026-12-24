@@ -160,6 +160,11 @@ def _about(section: Section) -> list[str]:
 # ---- 测试 ----
 
 
+def moved_in() -> Compose:
+    lines = ["查分和选课搬到服务器上了，以后从那里发通知。电脑关着也会接着查。"]
+    return lambda _: _message("已经在服务器上运行", lines)
+
+
 def test_message() -> Compose:
     now = datetime.now(CHINA).strftime("%m-%d %H:%M")
     return lambda _: _message("测试通知", [f"收到这条消息，说明通知渠道配置正确。（{now}）"])

@@ -1,0 +1,531 @@
+"""把查分和选课放到服务器上运行：搬过去，看着那边，再搬回来。
+
+最要紧的是同一时刻只有一处在运行。每走一步之前先把打算记下来（见 ``place.py``），程序中途
+退出或者断了网，下次接着做完；没有确定那边停下之前，这台电脑上不会自己开始。
+
+搬好以后，和服务器打交道的只有这里的一个后台线程，页面上点了什么，都是改一下打算再叫醒它。
+"""
+
+from __future__ import annotations
+
+import contextlib
+import json
+import logging
+import socket
+import time
+from collections.abc import Iterator
+from threading import Event, Lock, Thread
+from typing import Any, Literal, Protocol
+from urllib.parse import urlsplit
+
+from ruc_score import __version__, awake
+from ruc_score.config import Config
+from ruc_score.errors import NotifyError, RucScoreError, ServerError
+from ruc_score.monitor import Result, Status, nap
+from ruc_score.notify import Message
+from ruc_score.notify.desktop import Desktop
+from ruc_score.remote import carry, deploy
+from ruc_score.remote.link import Link, NotRunning, Reply
+from ruc_score.remote.place import Phase, Place, forget
+from ruc_score.remote.setup_job import Setup
+from ruc_score.remote.ssh import Address, Key, LoginRefused, Unfamiliar
+
+log = logging.getLogger(__name__)
+
+FOLLOW_SECONDS = 20
+"""多久看一次服务器上的情况。页面开着的时候，页面自己会问得更勤。"""
+COPY_SECONDS = 10 * 60
+"""多久在这台电脑上留一份底。"""
+RETRY_SECONDS = (5, 120)
+"""连不上时，从隔几秒再试，到最多隔多久。"""
+SELDOM_SECONDS = 600
+"""要等本人处理的，偶尔看一眼有没有变化就行。"""
+ALARM_SECONDS = 10 * 60
+"""连不上这么久，就弹个通知。"""
+
+LinkState = Literal[
+    "connecting", "ok", "lost", "gone", "refused", "taken", "updating", "older", "newer"
+]
+"""
+``lost``      连不上，或者那边的程序没能启动，还在不停地试
+``gone``      那边没有我们的程序了，肯定没有在运行
+``refused``   不让登录了，不知道里面怎么样
+``taken``     已经由另一台电脑接手了
+``updating``  正在把那边更新到这台电脑上的版本
+``older``     没能更新，那边还是旧版本在运行
+``newer``     那边的版本更新，要先更新这台电脑上的
+"""
+
+
+SHUT_OUT = {
+    "gone": "服务器上没有在查分了",
+    "refused": "登录不了服务器",
+    "taken": "已经由另一台电脑接手",
+}
+
+
+class Here(Protocol):
+    """这台电脑上的查分和选课，见 :class:`ruc_score.web.panel.Panel`。"""
+
+    @property
+    def config(self) -> Config: ...
+
+    def halt(self) -> None:
+        """停下来。确定停住了才返回，停不住就抛出 :class:`ServerError`。"""
+
+    def resume(self, config: Config | None = None) -> None:
+        """用保存的内容重新开始。"""
+
+    def mirror(self, config: Config) -> None:
+        """那边的设置变了，这边显示的也跟着变。"""
+
+    def changed(self, result: Result | None = None) -> None:
+        """那边有了新情况，图标要跟着变。"""
+
+
+class Server:
+    def __init__(self, here: Here) -> None:
+        self._here = here
+        self._home = here.config.home
+        self.place = Place.load(self._home)
+        """``None`` 就是一直在这台电脑上运行。"""
+        self.setup: Setup | None = None
+        self.link: LinkState = "connecting"
+        self.problem = ""
+        self.doing = ""
+        """正在做的一步，显示在页面上。"""
+        self.confirmed_at = 0.0
+        """最近一次确定那边在运行的时间。"""
+        self.last_result: Result | None = None
+        self._latest: dict[str, Any] | None = None
+        self._link: Link | None = None
+        self._changing = Lock()
+        """改 ``place`` 和这台电脑上的记录时要拿着它，免得后台做到一半，本人又点了别的。"""
+        self._taking = Lock()
+        self._wake = Event()
+        self._stopping = Event()
+        self._failures = 0
+        self._lost_at = 0.0
+        self._alarmed = False
+        self._copy_at = 0.0
+        self._checked_at: float | None = None
+        self._shown: set[tuple[float, str]] = set()
+
+    @property
+    def config(self) -> Config:
+        return self._here.config
+
+    @property
+    def away(self) -> bool:
+        """现在不在这台电脑上运行。"""
+        return self.place is not None and self.place.away
+
+    def start(self) -> None:
+        if self.place:
+            self._begin(self.place)
+
+    def stop(self) -> None:
+        """这台电脑上的程序要退出了。服务器上的照常运行。"""
+        self._stopping.set()
+        self._wake.set()
+
+    def nudge(self) -> None:
+        """不等了，现在就看一次。"""
+        self._wake.set()
+
+    # ---- 给页面和图标看的 ----
+
+    def view(self) -> dict[str, Any]:
+        place = self.place
+        if place is None:
+            return {"phase": "here", "problem": self.problem}
+        return {
+            "phase": place.phase,
+            "link": self.link,
+            "host": str(Address(place.host, place.port, place.user)),
+            "problem": self.problem,
+            "doing": self.doing,
+            "confirmed_at": self.confirmed_at,
+        }
+
+    def latest(self) -> dict[str, Any] | None:
+        """服务器上的面板现在显示的内容。连不上就是 ``None``。"""
+        if self.link != "ok":
+            return None
+        try:
+            self._take(self.relay("GET", "/api/state", timeout=5))
+        except ServerError:
+            self.nudge()  # 让后台去弄清楚是怎么回事
+        return self._latest
+
+    def unseen(self) -> int | None:
+        """那边有几门课的变动还没看过。还没连上过就是 ``None``。"""
+        if self._latest is None:
+            return None
+        fresh = [entry for entry in self._latest["history"] if entry["unseen"]]
+        return len({change["course"]["id"] for entry in fresh for change in entry["changes"]})
+
+    def signed_in(self) -> bool | None:
+        return None if self._latest is None else self._latest["account"] is not None
+
+    def diagnose(self) -> list[dict[str, str]]:
+        """让那边诊断一下自己。结果是要贴给别人看的，里面不写服务器的地址。"""
+        host = self.place.host if self.place else ""
+        try:
+            reply = self.relay("POST", "/api/doctor", timeout=150)
+            if reply.status != 200:
+                raise ServerError(f"服务器上的面板出错了（{reply.status}）")
+        except ServerError as exc:
+            detail = str(exc).replace(host, "服务器") if host else str(exc)
+            return [{"level": "failed", "name": "服务器", "detail": detail}]
+        return [
+            {"level": "ok", "name": "服务器", "detail": "连得上，下面是在它上面检查的"},
+            *json.loads(reply.body),
+        ]
+
+    # ---- 本人点的 ----
+
+    def relay(self, method: str, target: str, body: bytes = b"", *, timeout: float) -> Reply:
+        """把页面上的操作转给那边的面板。"""
+        if self.place and self.place.phase != "there":
+            raise ServerError("正在搬，搬好了再操作")
+        if self.link != "ok" or self._link is None:
+            raise ServerError(self.problem or "正在连接服务器，稍等一下再试")
+        reply = self._link.ask(method, target, body, timeout=timeout)
+        if method != "GET":
+            self._copy_at = 0.0
+            self.nudge()
+        return reply
+
+    def check_soon(self) -> None:
+        """在图标上点了「立即检查」。"""
+        try:
+            self.relay("POST", "/api/check", timeout=15)
+        except ServerError as exc:
+            self._here.changed(Result(Status.UNREACHABLE, str(exc)))
+
+    def set_up(self, address: Address, fingerprint: str, password: str, key: Key | None) -> None:
+        with self._changing:
+            if self.setup and self.setup.running:
+                raise ServerError("前一次还没有做完，稍等一下")
+            if self.place:
+                left = self.place.phase == "left"
+                hint = "上次那台服务器上的程序还没有删掉，等它删掉再试"
+                raise ServerError(hint if left else "已经放在一台服务器上了")
+            self.problem = ""
+            self.setup = Setup(self, address, fingerprint, password, key)
+        self.setup.start()
+
+    def answer(self, choice: str) -> None:
+        if self.setup:
+            self.setup.answer(choice)
+
+    def dismiss_setup(self) -> None:
+        """看过结果了，或者装到一半不想装了。"""
+        if self.setup:
+            self.setup.cancel()
+            if not self.setup.running:
+                self.setup = None
+
+    def bring_back(self) -> None:
+        """搬回这台电脑。"""
+        self._turn_to("leaving", "there")
+
+    def stay(self) -> None:
+        """又不想搬回来了。"""
+        self._turn_to("there", "leaving")
+
+    def give_up(self) -> None:
+        """服务器不用了，或者连不上了，就在这台电脑上接着运行。
+
+        那边要是还开着，可能仍在运行，所以记录先留着，等连得上了再去停掉。
+        """
+        if self.link == "ok":
+            raise ServerError("服务器连得上，请用「搬回这台电脑」")
+        moving = self.place is not None and self.place.phase == "moving"
+        self._turn_to("left", "moving", "there", "leaving")
+        if not moving:
+            self._pause_picks()
+        self._here.resume()
+
+    def forget(self) -> None:
+        """那边的程序不用管了：服务器已经退掉，或者重装过了。"""
+        with self._changing:
+            if self.place and self.place.phase == "left":
+                forget(self._home)
+                self.place, self.problem = None, ""
+        self._wake.set()
+
+    def _turn_to(self, phase: Phase, *before: Phase) -> None:
+        with self._changing:
+            if self.place is None or self.place.phase not in before:
+                raise ServerError("情况已经变了，请看看页面上现在的内容")
+            self.place = self.place.turn(phase, self._home)
+        self._wake.set()
+
+    def _pause_picks(self) -> None:
+        """留的底可能不是最新的，也许那边已经选上了。先停着，等本人核对过再开始。"""
+        with carry.pick_store(self.config).update() as picks:
+            if picks.on and picks.waiting:
+                picks.on = False
+                picks.log(time.time(), "清单", "从服务器搬回来，先停着。核对一下再点「开始」")
+
+    # ---- 装好以后，由 Setup 调用 ----
+
+    def move(self, place: Place) -> None:
+        """这台电脑上停下，换到服务器上运行。"""
+        try:
+            self._here.halt()
+            with self._changing:
+                self.place = place.save(self._home)
+        except Exception:
+            self._here.resume()
+            raise
+        if place.phase == "there":  # 连上的是原来就在运行的那一份，这台电脑上的登录不要了
+            carry.leave_login(self.config)
+        self._begin(place)
+
+    def tidy(self, place: Place) -> None:
+        """没有搬成，把已经装上的删掉。"""
+        with self._changing:
+            self.place = place.turn("left", self._home)
+        self._begin(self.place)
+
+    # ---- 后台 ----
+
+    def _begin(self, place: Place) -> None:
+        self._link = Link(place, self.config)
+        self.link, self.problem, self.doing = "connecting", "", ""
+        self._failures, self._lost_at, self._alarmed = 0, 0.0, False
+        self._copy_at, self._latest, self._checked_at = 0.0, None, None
+        self.last_result = None
+        Thread(target=self._run, args=(self._link,), name="server", daemon=True).start()
+
+    def _run(self, link: Link) -> None:
+        while link is self._link and self.place and not self._stopping.is_set():
+            self._wake.clear()
+            wait = self._turn(link, self.place)
+            before = time.time()
+            nap(lambda until=before + wait: until, self._wake, time.time)  # type: ignore[misc]
+            if time.time() - before > wait + 60:  # 电脑刚睡醒，原来的连接多半已经没用了
+                link.drop()
+        link.drop()
+
+    def _turn(self, link: Link, place: Place) -> float:
+        """该做什么做一步，返回过多少秒再来。"""
+        try:
+            wait = self._step(link, place)
+        except _Mismatch as exc:
+            self.link, self.problem = exc.link, str(exc)
+            with self._still(place) as still:
+                if still and place.phase == "leaving":  # 数据可能对不上，先不搬
+                    self.place = place.turn("there", self._home)
+            wait = SELDOM_SECONDS
+        except (deploy.NotInstalled, deploy.Taken, LoginRefused, Unfamiliar) as exc:
+            wait = self._shut_out(place, exc)
+        except Exception as exc:
+            if not isinstance(exc, RucScoreError):
+                log.error("和服务器打交道时发生意外", exc_info=exc)
+            if not isinstance(exc, deploy.Refused):
+                link.drop()
+            wait = self._lost(place, str(exc) or type(exc).__name__)
+        self.doing = ""
+        self._here.changed()
+        return wait
+
+    def _step(self, link: Link, place: Place) -> float:
+        if place.phase == "there":
+            return self._follow(link, place)
+        awake.hold(True)  # 搬到一半最好别睡着，那样哪边都没有在运行
+        try:
+            if place.phase == "moving":
+                self._arrive(link, place)
+            elif place.phase == "leaving":
+                self._return(link, place)
+            else:
+                self._clean_up(link, place)
+        finally:
+            awake.hold(False)
+        return 0
+
+    @contextlib.contextmanager
+    def _still(self, place: Place) -> Iterator[bool]:
+        """给出打算是不是还没变。做这一步的时候，本人可能点了别的，那就以本人的为准。"""
+        with self._changing:
+            yield self.place is place
+
+    def _arrive(self, link: Link, place: Place) -> None:
+        """搬过去。断在中间的话，从头再来一次也不要紧。"""
+        self.doing = "正在把记录搬过去"
+        connection, build = link.connection(), deploy.package()[0]
+        deploy.install(connection, deploy.examine(connection), self._say)
+        data = carry.pack(self.config, login=True)
+        self.doing = "正在启动服务器上的程序"
+        try:
+            link.do("begin", build, data=data)
+        except deploy.Refused as exc:
+            link.remove()  # 确定那边没有在运行，这边才能接着运行
+            with self._still(place) as still:
+                if still:
+                    forget(self._home)
+                    self.place, self.problem = None, f"没有搬成。{exc}"
+            if still:
+                self._here.resume()
+            return
+        with self._still(place) as still:
+            if still:
+                self.place = place.turn("there", self._home)
+                self.link = "connecting"
+                carry.leave_login(self.config)
+
+    def _return(self, link: Link, place: Place) -> None:
+        self.doing = "正在停下服务器上的程序"
+        self._insist_not_newer(link.do("status")["version"])
+        data = link.do("stop")["data"]
+        self.doing = "正在把记录搬回来"
+        with self._still(place) as still:
+            if still:
+                config = carry.unpack(self.config, data)
+                self.place = place.turn("left", self._home)
+        if still:
+            self._here.resume(config)
+
+    def _clean_up(self, link: Link, place: Place) -> None:
+        self.doing = "正在删掉服务器上的程序"
+        link.remove()
+        with self._still(place) as still:
+            if still:
+                forget(self._home)
+                self.place, self.problem = None, ""
+
+    def _follow(self, link: Link, place: Place) -> float:
+        """看看那边现在怎么样。"""
+        if self.link != "ok":
+            self._same_version(link)
+        try:
+            reply = link.ask("GET", "/api/state")
+        except NotRunning:
+            self.doing = "正在启动服务器上的程序"
+            link.do("start")
+            reply = link.ask("GET", "/api/state")
+        self._take(reply)
+        if time.time() - self._copy_at > COPY_SECONDS:
+            data = link.do("export")["data"]
+            with self._still(place) as still:
+                if still:
+                    self._here.mirror(carry.unpack(self.config, data))
+            self._copy_at = time.time()
+        busy = self._latest and self._latest["monitor"]["activity"] == "checking"
+        return 2 if busy else FOLLOW_SECONDS
+
+    def _same_version(self, link: Link) -> None:
+        """两边的程序要一样，页面才对得上。那边旧了就更新它。"""
+        there, build = link.do("status"), deploy.package()[0]
+        self._insist_not_newer(there["version"])
+        if there["build"] == build:
+            return
+        self.link, self.doing = "updating", "正在更新服务器上的程序"
+        try:
+            connection = link.connection()
+            deploy.install(connection, deploy.examine(connection), self._say)
+            link.do("switch", build)
+        except deploy.Refused as exc:
+            hint = f"服务器上的还是旧版本 {there['version']}，没能更新：{exc}"
+            raise _Mismatch("older", hint) from None
+
+    def _insist_not_newer(self, theirs: str) -> None:
+        if _numbers(theirs) > _numbers(__version__):
+            hint = f"服务器上的已经是新版本 {theirs}，请把这台电脑上的 {__version__} 也更新了"
+            raise _Mismatch("newer", hint)
+
+    def _take(self, reply: Reply) -> None:
+        """记下那边的情况，有要在电脑上弹出来的就弹。"""
+        if reply.status != 200:
+            raise ServerError(f"服务器上的面板出错了（{reply.status}）")
+        found: dict[str, Any] = json.loads(reply.body)
+        if self.place is None or found.pop("move") != self.place.move:
+            raise deploy.Taken("服务器上现在运行的，是从另一台电脑搬来的")
+        with self._taking:  # 页面和后台可能同时在问
+            for note in found.pop("notes", ()):
+                mark = (float(note["at"]), str(note["title"]))
+                if mark not in self._shown:
+                    self._shown.add(mark)
+                    _present(mark[1], str(note["text"]))
+            self._latest, self.confirmed_at = found, time.time()
+            self.link, self.problem = "ok", ""
+            self._failures, self._lost_at, self._alarmed = 0, 0.0, False
+            monitor, before = found["monitor"], self._checked_at
+            self._checked_at = monitor["checked_at"]
+        if monitor["status"]:
+            self.last_result = Result(Status(monitor["status"]), str(monitor["problem"]))
+        if before not in {None, monitor["checked_at"]}:
+            self._here.changed(self.last_result)
+
+    def _lost(self, place: Place, problem: str) -> float:
+        self.link, self.problem = "lost", problem
+        self._failures += 1
+        if place.phase == "left":
+            return SELDOM_SECONDS
+        now = time.time()
+        self._lost_at = self._lost_at or now
+        if now - self._lost_at > ALARM_SECONDS and not self._alarmed and self._online():
+            self._alarmed = True
+            _present("连不上服务器", "不知道查分和选课还在不在运行，点这里看看。")
+        first, longest = RETRY_SECONDS
+        return float(min(first * 2 ** min(self._failures - 1, 8), longest))
+
+    def _shut_out(self, place: Place, reason: ServerError) -> float:
+        """再试也没有用，要由本人决定怎么办。"""
+        link: LinkState = "refused"
+        if isinstance(reason, deploy.NotInstalled):
+            link = "gone"
+        if isinstance(reason, deploy.Taken):
+            link = "taken"
+        before = self.link
+        if link == "refused" and before in {"gone", "taken"}:  # 早就知道是怎么回事了
+            return SELDOM_SECONDS
+        self.link, self.problem = link, str(reason)
+        if place.phase == "left":
+            if isinstance(reason, LoginRefused):  # 钥匙是最后删的，它没有了就是都删掉了
+                self.forget()
+            return SELDOM_SECONDS
+        if place.phase == "leaving" and link == "gone":  # 那边不可能还在运行，用留的底接着来
+            self.give_up()
+            return 0
+        if place.phase == "leaving" and link == "taken":
+            self.stay()
+        if link != before:
+            _present(SHUT_OUT[link], f"{reason}。点这里看看。")
+        return SELDOM_SECONDS
+
+    def _online(self) -> bool:
+        """这台电脑自己有没有网。没有的话，连不上不能怪服务器。"""
+        school = urlsplit(self.config.cas_url)
+        port = school.port or (443 if school.scheme == "https" else 80)
+        try:
+            socket.create_connection((school.hostname or "", port), timeout=5).close()
+        except OSError:
+            return False
+        return True
+
+    def _say(self, text: str) -> None:
+        self.doing = text
+
+
+class _Mismatch(ServerError):
+    """两边的版本不一样，又没能弄成一样。"""
+
+    def __init__(self, link: LinkState, message: str) -> None:
+        super().__init__(message)
+        self.link = link
+
+
+def _present(title: str, text: str) -> None:
+    """在这台电脑上弹出通知。内容来自服务器的，只当文字看，不带链接。"""
+    title, text = title[:80], text[:240]
+    with contextlib.suppress(NotifyError):
+        Desktop({}).send(Message(title, text, text, text))
+
+
+def _numbers(version: str) -> tuple[int, ...]:
+    return tuple(int(part) for part in version.split(".") if part.isdigit())

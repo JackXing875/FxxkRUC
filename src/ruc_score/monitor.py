@@ -19,6 +19,7 @@ from ruc_score.config import Config
 from ruc_score.diff import Change, compare
 from ruc_score.errors import (
     ApiError,
+    Elsewhere,
     LoginFailed,
     LoginRequired,
     NetworkError,
@@ -420,6 +421,8 @@ class Monitor:
                     self._remind_to_renew()
                 self._rest(result, on_result)
                 self._stumbles, self._alarmed = 0, False
+            except Elsewhere:  # 搬到服务器上了，这里就到此为止
+                raise
             except Exception as exc:
                 self._stumble(exc)
 
@@ -453,6 +456,10 @@ class Monitor:
         self._stopping.set()
         self.cancel_prompt.set()
         self._hurry.set()
+
+    def retire(self, timeout: float) -> bool:
+        """等正在用登录态的都用完，以后谁也不能再用。没等到就返回 ``False``。"""
+        return self._running.acquire(timeout=timeout)
 
     def _rest(self, result: Result, on_result: Callable[[Result], None] | None) -> None:
         """等到下一次检查。改了配置能及时生效，因为每次睡醒都重新算一遍时间。"""

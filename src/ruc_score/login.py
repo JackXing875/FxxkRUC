@@ -16,6 +16,7 @@ from ruc_score.errors import (
     NetworkError,
     StateError,
 )
+from ruc_score.remote.place import insist_here, runs_on
 from ruc_score.storage import Credentials, State, StateStore, import_session
 
 
@@ -26,6 +27,7 @@ class LoginService:
 
     def client(self, state: State | None = None) -> RucClient:
         """用已保存的登录态创建客户端；不传 ``state`` 则是一个全新的会话。"""
+        insist_here(self.config.home)
         return RucClient(
             state.session if state else None,
             cas_url=self.config.cas_url,
@@ -47,15 +49,18 @@ class LoginService:
         return self.finish(self.client(), token.strip().strip('"'), "token", switch)
 
     def forget_password(self) -> None:
+        insist_here(self.config.home)
         with self.store.update() as state:
             state.credentials = None
 
     def logout(self) -> None:
         """清除保存的登录态和密码，成绩记录保留。"""
+        insist_here(self.config.home)
         with self.store.update() as state:
             state.session = state.credentials = None
 
     def finish(self, client: RucClient, token: str, method: str, switch: bool = False) -> Session:
+        insist_here(self.config.home)  # 登录到一半，可能已经搬到服务器上去了
         client.adopt(token, method)
         session = client.export()
         with self.store.update() as state:
@@ -76,7 +81,7 @@ class LoginService:
 
     def adopt_exported(self) -> bool:
         """采用环境变量里的会话，前提是它比已保存的更新。"""
-        if not self.config.session:
+        if not self.config.session or runs_on(self.config.home):
             return False
         session, owner = import_session(self.store.vault, self.config.session)
         with self.store.update() as state:

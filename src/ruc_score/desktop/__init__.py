@@ -12,6 +12,7 @@ import sys
 import webbrowser
 from collections.abc import Callable, Iterator
 from pathlib import Path
+from threading import Thread
 from typing import Protocol
 
 from ruc_score import autostart, web
@@ -125,7 +126,7 @@ class App:
     def check(self) -> None:
         if self._panel:
             self._asked = True
-            self._panel.monitor.check_soon()
+            Thread(target=self._panel.check_soon, daemon=True).start()  # 在服务器上的话要等一下
 
     def browse(self) -> None:
         webbrowser.open(self._url)
@@ -133,6 +134,11 @@ class App:
     def quit(self) -> None:
         if self._panel:
             self._panel.leaving.set()
+
+    @property
+    def away(self) -> bool:
+        """查分和选课在服务器上运行。"""
+        return self._panel is not None and self._panel.away
 
     def starts_with_windows(self) -> bool:
         return autostart.enabled()
@@ -146,17 +152,14 @@ class App:
         self.memo.noticed = True
         self.memo.save()
         self._ui.balloon(
-            "RUC-Score 还在后台查分",
+            "RUC-Score 还在后台运行",
             "再打开或者退出，都点任务栏右边的这个图标，它可能收在「^」里。",
         )
 
     # ---- 说些什么 ----
 
     def _notify(self, message: Message) -> None:
-        text = "\n".join(line for line in message.text.splitlines() if line)  # 最多显示四行
-        if message.image:  # 别的渠道里写的是怎么用微信点开登录链接
-            text = "教务系统的登录已过期，暂时无法查分。点这里重新登录。"
-        self._say(message.title, text[:240])
+        self._say(message.title, desktop.brief(message))
 
     def _say(self, title: str, text: str) -> None:
         self._ui.post(lambda: self._ui.balloon(title, text))
@@ -172,12 +175,14 @@ class App:
             self._say("有新成绩", "点这里打开看看。")
 
     def _tip(self, panel: Panel, news: int) -> str:
-        if panel.monitor.store.load().session is None:
-            return "RUC-Score：还没有登录"
-        result = panel.monitor.last_result
-        if result and result.status is Status.LOGIN_REQUIRED:
-            return "RUC-Score：登录过期了，查分停着"
-        return f"RUC-Score：{news} 门新成绩" if news else "RUC-Score：没有新成绩"
+        found = f"{news} 门新成绩" if news else "没有新成绩"
+        words = {
+            "signed_out": "还没有登录",
+            "expired": "登录过期了，查分停着",
+            "lost": "连不上服务器",
+            "ok": f"{found}，在服务器上运行" if panel.away else found,
+        }
+        return f"RUC-Score：{words[panel.standing()]}"
 
 
 def _interface() -> Callable[[App], Ui]:

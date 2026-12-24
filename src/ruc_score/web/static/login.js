@@ -3,7 +3,7 @@ import { api, busy, choice, clauses, h, tell, toast } from './dom.js';
 const POLL = 2000;
 
 /** 登录窗口。登录一律由本人完成：微信里确认，或亲自填验证码。密码可以保存，验证码每次都要填。 */
-export function openLogin(account, onDone) {
+export function openLogin(account, away, onDone) {
   const first = account?.password_saved || account?.expiring ? 'password' : 'wechat'; // 只有密码登录能续 7 天
   let timer;
   let turn = 0; // 换了登录方式，前一种迟到的回应就不要了
@@ -133,7 +133,7 @@ export function openLogin(account, onDone) {
       captcha && h('div', { class: 'row' }, captcha),
       typing && [
         h('label', { class: 'check' }, remember, '记住密码，以后只填验证码'),
-        h('p', { class: 'hint' }, clauses('密码加密后存在运行面板的电脑上，退出登录时删掉。能登录那台电脑的人可以解开它，公用的电脑不要勾。')),
+        h('p', { class: 'hint' }, clauses(`密码加密后存在${away ? '服务器' : '运行面板的电脑'}上，退出登录时删掉。能登录那台${away ? '服务器' : '电脑'}的人可以解开它，公用的不要勾。`)),
       ],
       problem,
       submit,

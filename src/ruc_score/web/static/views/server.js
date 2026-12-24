@@ -1,0 +1,238 @@
+import { api, busy, choice, clauses, confirm, group, h, since, slot, toast, when } from '../dom.js';
+
+const KEY_LIMIT = 64 * 1024;
+const SHUT_OUT = { gone: '服务器上没有在运行', refused: '登录不了服务器', taken: '已经由另一台电脑接手' }; // 再试也没有用，要本人决定
+
+let filled = { address: '', user: 'root', port: '22' }; // 出了错回来，不用重新填
+let found; // 填好地址以后，看到的服务器
+let stage = ''; // 正在填：'address' 地址，'login' 密码或者私钥
+
+/** 设置里的「在哪里运行」：这台电脑，或者一台自己的服务器。 */
+export default function whereabouts(root, actions) {
+  const box = slot(root);
+  let state;
+
+  const send = async (action, body) => {
+    await api(`server/${action}`, { method: 'POST', body });
+    await actions.refresh();
+  };
+  const button = (text, act, kind = '') => h('button', { type: 'button', class: kind, onclick: busy(act) }, text);
+  const act = (text, action, kind) => button(text, () => send(action), kind);
+  const go = (next) => {
+    stage = next;
+    draw();
+    root.querySelector('.server input')?.focus();
+  };
+
+  function draw() {
+    const { demo, monitor, server, setup } = state;
+    if (stage && (setup || (server && server.phase !== 'here'))) stage = ''; // 在别的页面上开始搬了
+    // 正在填的时候，别的变了也不重画，免得把填到一半的冲掉
+    const shown = stage ? [stage, found] : [demo, setup, server, today(), monitor.channels, monitor.desktop, monitor.status];
+    box(shown, () => !demo && group('在哪里运行', content()));
+  }
+
+  function content() {
+    const { server, setup } = state;
+    if (setup) return progress(setup);
+    if (stage === 'address') return addressForm();
+    if (stage === 'login') return loginForm();
+    return server && server.phase !== 'here' ? away(server) : here(server?.problem);
+  }
+
+  const here = (problem) => [
+    h('h3', null, '在这台电脑上'),
+    h('p', { class: 'hint' }, clauses('电脑睡眠、关机，或者退出 RUC-Score，查分和选课就停了。有自己的 Linux 服务器的话，可以放到上面，全天都在运行。')),
+    problem && h('p', { class: 'problem' }, clauses(`${problem}。`)),
+    h('div', { class: 'row' }, button('放到服务器上', () => go('address'))),
+  ];
+
+  // ---- 填地址，再填密码 ----
+
+  function form(content, submit, action, back) {
+    const problem = h('p', { class: 'problem', role: 'alert' });
+    const start = h('button', { class: 'primary' }, action);
+    const node = h('form', { class: 'server' }, content, problem, h('div', { class: 'row' }, start, back));
+    node.addEventListener('submit', async (event) => {
+      event.preventDefault();
+      if (start.getAttribute('aria-disabled')) return;
+      start.setAttribute('aria-disabled', 'true');
+      problem.textContent = '';
+      try {
+        await submit(Object.fromEntries(new FormData(node)));
+      } catch (error) {
+        problem.textContent = error.message;
+      } finally {
+        start.removeAttribute('aria-disabled');
+      }
+    });
+    return node;
+  }
+
+  const field = (label, props) => h('label', null, label, h('input', { autocomplete: 'off', spellcheck: 'false', required: true, ...props }));
+
+  function addressForm() {
+    const submit = async (values) => {
+      filled = values;
+      found = await api('server/look', { method: 'POST', body: values });
+      filled = { address: found.address, user: found.user, port: found.port };
+      go('login');
+    };
+    return [
+      h('h3', null, '填写服务器的地址'),
+      h('p', { class: 'hint' }, clauses('腾讯云的 Ubuntu 用户名是 ubuntu，其他的大多是 root。刚买的服务器，要先在云控制台里点「重置密码」。')),
+      form(
+        h(
+          'div',
+          { class: 'address' },
+          field('地址', { name: 'address', value: filled.address, placeholder: '例如 1.2.3.4' }),
+          field('用户名', { name: 'user', value: filled.user }),
+          field('端口', { name: 'port', value: filled.port, inputmode: 'numeric' }),
+        ),
+        submit,
+        '连接',
+        button('取消', () => go('')),
+      ),
+    ];
+  }
+
+  function loginForm() {
+    const { address, fingerprint, kind, known, user } = found;
+    const secret = h('div', { class: 'secret' });
+    const file = h('input', { type: 'file', required: true });
+    const ask = (way) =>
+      secret.replaceChildren(
+        ...(way === 'password'
+          ? [field('密码', { name: 'password', type: 'password' })]
+          : [h('label', null, '私钥文件', file), field('私钥的密码（没有就不填）', { name: 'passphrase', type: 'password', required: false })]),
+      );
+    ask('password');
+    const submit = async (values) => {
+      const [chosen] = secret.contains(file) ? file.files : [];
+      if (chosen?.size > KEY_LIMIT) throw new Error('这个文件太大了，不是私钥');
+      await api('server', { method: 'POST', body: { ...filled, ...values, fingerprint, key: chosen ? await chosen.text() : '' } });
+      stage = '';
+      await actions.refresh();
+    };
+    return [
+      h('h3', null, `登录 ${address}`),
+      known
+        ? h('p', { class: 'hint' }, '这台电脑以前连过它，指纹没有变。')
+        : [
+            h('p', { class: 'hint' }, clauses('第一次连接这台服务器，它的指纹是')),
+            h('p', { class: 'hint code' }, fingerprint),
+            h('p', { class: 'hint' }, clauses('想确认没有连错，可以在云控制台的网页终端里运行下面这行，看到的应该一样：')),
+            h('p', { class: 'hint code' }, `ssh-keygen -lf /etc/ssh/ssh_host_${kind}_key.pub`),
+          ],
+      choice('登录方式', [['password', '密码'], ['key', '私钥文件']], 'password', ask),
+      form(
+        [secret, h('p', { class: 'hint' }, clauses(`只在安装时用 ${user} 登录这一次，不保存。能管理这台服务器的人看得到上面的成绩和登录信息，不要用别人的服务器。`))],
+        submit,
+        '开始安装',
+        button('返回', () => go('address')),
+      ),
+    ];
+  }
+
+  // ---- 正在装 ----
+
+  function progress({ at, error, host, note, question, running, steps }) {
+    const step = (text, i) => {
+      const now = i === at;
+      const word = i < at ? '好了' : now && error ? '没有成功' : now && !question ? note || '正在进行' : '';
+      return h('li', { class: i < at ? 'done' : now ? 'now' : '' }, text, h('small', null, word));
+    };
+    const again = async () => {
+      await send('dismiss');
+      go('address');
+    };
+    return [
+      h('h3', null, error ? '没有装好' : `正在装到 ${host} 上`),
+      h('ol', { class: 'steps' }, steps.map(step)),
+      error && h('p', { class: 'problem', role: 'alert' }, clauses(`${error}。`)),
+      question && h('p', null, clauses(question.text)),
+      h(
+        'div',
+        { class: 'row' },
+        question?.choices.map(({ key, label }) => button(label, () => send('answer', { choice: key }))),
+        running ? at < steps.length - 1 && act('取消', 'dismiss') : [button('重新填写', again), act('关闭', 'dismiss')],
+      ),
+    ];
+  }
+
+  // ---- 在服务器上 ----
+
+  function away({ confirmed_at: confirmed, doing, host, link, phase, problem }) {
+    const say = (title, texts, ...buttons) => [
+      h('h3', null, title),
+      texts.filter(Boolean).map((text) => h('p', { class: 'hint' }, clauses(text))),
+      h('div', { class: 'row' }, buttons),
+    ];
+    const last = confirmed ? `${since('最后一次确认在运行是', confirmed)}，之后怎么样不知道。` : '';
+    const stuck = link === 'lost' || link in SHUT_OUT;
+    const busyWith = doing ? `${doing}。` : stuck ? `${problem}。会自动再试。` : '';
+    const leave = button('服务器已经不用了', abandon);
+
+    if (phase === 'moving') return say(`正在搬到 ${host} 上`, [busyWith], stuck && act('再试', 'retry'), stuck && leave);
+    if (phase === 'leaving') return say('正在搬回这台电脑', [busyWith], stuck && act('再试', 'retry'), stuck && act('不搬了', 'stay'), stuck && leave);
+    if (phase === 'left') {
+      const detail = doing ? `${doing}。` : `服务器上的程序还没有删掉：${problem || `正在连接 ${host}`}。会自动再试，服务器已经退掉的话就不用管它。`;
+      return say('在这台电脑上', [detail], act('再试', 'retry'), act('不用管它了', 'forget'));
+    }
+    if (link === 'ok') {
+      const { monitor } = state;
+      const alone = monitor.channels === 1 && monitor.desktop;
+      const silent = '现在只设了在电脑上弹通知，电脑关着就收不到，最好再加一个手机上能收到的渠道。';
+      return say('在服务器上', [`在 ${host} 上运行，电脑关着也不影响。`, alone && silent], act('搬回这台电脑', 'back'));
+    }
+    if (link in SHUT_OUT) return say(SHUT_OUT[link], [`${problem}。`, link !== 'taken' && last], act('再试', 'retry'), button('改回在这台电脑上运行', abandon));
+    if (link === 'lost') return say('连不上服务器', [`${problem}。会自动再试。`, last], act('再试', 'retry'), leave);
+    if (['newer', 'older'].includes(link)) {
+      const meanwhile = '上面的照常运行，只是这里看不到最新的情况。';
+      return say('在服务器上', [`${problem}。`, meanwhile], act('再试', 'retry'), link === 'older' && act('搬回这台电脑', 'back'));
+    }
+    return say('在服务器上', [doing ? `${doing}。` : `正在连接 ${host}。`]);
+  }
+
+  /** 不等那边了，直接在这台电脑上运行。 */
+  async function abandon() {
+    const { host, link, phase } = state.server;
+    const both = '两边会互相挤掉登录，也可能各选各的课。';
+    const care =
+      {
+        gone: '如果是在另一台电脑上搬走的，请先退出那边的 RUC-Score。',
+        taken: `那边还在运行的话，${both}请先在那台电脑上停掉。`,
+      }[link] ?? `没法确定 ${host} 上的程序停了没有。如果它还在运行，${both}请先到云控制台把服务器关机或者退掉。`;
+    const next = '会用这台电脑上留的一份接着运行，要重新登录一次。选课先停着，核对一下清单再点「开始」。';
+    const texts = phase === 'moving' ? [care] : [care, next]; // 还没搬完的话，登录和清单都还在这边
+    if (await confirm('改回在这台电脑上运行？', texts, '在这台电脑上运行')) await send('give-up');
+  }
+
+  return (latest) => {
+    state = latest;
+    draw();
+  };
+}
+
+const today = () => new Date().toDateString(); // 过了零点，「16:42」得改成「昨天 16:42」
+
+/** 搬好了、搬回来了，页面开着就说一声。 */
+export function announceMove(before, after) {
+  const [from, to] = [before, after].map((server) => (server && server.phase !== 'left' ? server.phase : 'here'));
+  if (from === 'moving' && to === 'there') toast('搬好了，从现在起在服务器上运行');
+  if (from === 'leaving' && to === 'here') toast('搬回来了，接着在这台电脑上运行');
+}
+
+/** 总览上的一句话：连不上的时候，不能让人以为还在好好地运行。 */
+export function lostContact(server) {
+  if (!server || ['here', 'left'].includes(server.phase) || server.link === 'ok') return null;
+  const { confirmed_at: confirmed, doing, link, phase, problem } = server;
+  const kept = '下面是这台电脑上留的一份，可能不是最新的。';
+  const last = confirmed ? `${since('最后一次确认在运行是', confirmed)}。${kept}` : kept;
+  if (phase === 'moving') return { title: '正在搬到服务器上', detail: doing ? `${doing}。` : problem ? `${problem}。` : '' };
+  if (phase === 'leaving') return { title: '正在搬回这台电脑', detail: doing ? `${doing}。` : problem ? `${problem}。` : '' };
+  if (link === 'lost') return { title: '连不上服务器', detail: `不知道查分还在不在运行。${last}`, retry: true };
+  if (link in SHUT_OUT) return { title: SHUT_OUT[link], detail: `${problem}。${last}`, retry: true };
+  if (['newer', 'older'].includes(link)) return { title: '服务器上的版本不一样', detail: `${problem}。上面的照常运行，只是这里看不到最新的情况。`, retry: true };
+  return { title: link === 'updating' ? '正在更新服务器上的程序' : '正在连接服务器', detail: last };
+}

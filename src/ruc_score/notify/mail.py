@@ -10,6 +10,8 @@ import ssl
 from email.message import EmailMessage
 from email.utils import formataddr, formatdate, make_msgid
 
+import certifi
+
 from ruc_score.errors import ConfigError, NotifyError
 from ruc_score.notify.base import TIMEOUT, Channel, Message, Option
 
@@ -48,6 +50,7 @@ class Email(Channel):
         user = self.values["user"]
         mail = self._compose(message, user)
         context = ssl.create_default_context()
+        context.load_verify_locations(certifi.where())  # 有的 Linux 系统，自带的证书不在默认的位置
         smtp: smtplib.SMTP
         try:
             if port == 465:

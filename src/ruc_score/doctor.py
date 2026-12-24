@@ -16,7 +16,7 @@ from ruc_score import __version__
 from ruc_score.client import CourseCenter, RucClient
 from ruc_score.client.jw import PATHS
 from ruc_score.config import Config
-from ruc_score.errors import EnrollError, RucScoreError
+from ruc_score.errors import Elsewhere, EnrollError, RucScoreError
 from ruc_score.monitor import Monitor
 from ruc_score.notify import Notifier
 
@@ -58,6 +58,12 @@ def run(config: Config, monitor: Monitor | None = None) -> Iterator[tuple[str, O
         yield from account.result()
 
 
+def reach_school(config: Config) -> None:
+    """不用登录就能看的几个页面，这台机器都打得开。打不开就抛出原因。"""
+    _login_page(config)
+    _api_paths(config)
+
+
 def _account(config: Config, monitor: Monitor | None) -> list[tuple[str, Outcome]]:
     """要登录才能检查的，一项一项来。"""
 
@@ -74,7 +80,7 @@ def _account(config: Config, monitor: Monitor | None) -> list[tuple[str, Outcome
 def _attempt(check: Callable[[Config], str], config: Config) -> Outcome:
     try:
         return Outcome(check(config))
-    except _Todo as exc:
+    except (_Todo, Elsewhere) as exc:
         return Outcome(str(exc), "todo")
     except RucScoreError as exc:
         return Outcome(str(exc), "failed")

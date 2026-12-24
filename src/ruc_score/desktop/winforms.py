@@ -154,7 +154,7 @@ class Ui:
 
     def _menu(self) -> Any:
         app = self._app
-        startup = MenuItem("开机自动启动")
+        startup, leave = MenuItem("开机自动启动"), MenuItem("退出")
         entries = [
             (MenuItem(f"打开 {NAME}"), app.show),
             (MenuItem("立即检查"), app.check),
@@ -162,7 +162,7 @@ class Ui:
             (MenuItem("-"), None),
             (startup, lambda: app.start_with_windows(not startup.Checked)),
             (MenuItem("-"), None),
-            (MenuItem("退出"), app.quit),
+            (leave, app.quit),
         ]
         menu = ContextMenu()
         for item, action in entries:
@@ -173,6 +173,7 @@ class Ui:
 
         def opening(*_: Any) -> None:
             startup.Checked = app.starts_with_windows()
+            leave.Text = "退出，服务器上照常运行" if app.away else "退出"
 
         menu.Popup += guarded(opening)
         return menu

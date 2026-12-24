@@ -40,6 +40,13 @@ present: Callable[[Message], None] | None = None
 """桌面版开着的时候，由它用自己的图标弹出通知，不必借用别的程序。"""
 
 
+def brief(message: Message) -> str:
+    """弹出来的通知地方小，最多显示四行。"""
+    if message.image:  # 别的渠道里写的是怎么用微信点开登录链接
+        return "教务系统的登录已过期，暂时无法查分。点这里重新登录。"
+    return "\n".join(line for line in message.text.splitlines() if line)[:240]
+
+
 class Desktop(Channel):
     type = "desktop"
     label = "桌面通知"

@@ -19,7 +19,7 @@ from flask import Flask, Response, jsonify, request
 
 from ruc_score.errors import AccountMismatch, ConfigError, RucScoreError
 from ruc_score.export import to_csv, to_json
-from ruc_score.web import view
+from ruc_score.web import elsewhere, view
 from ruc_score.web.panel import Panel, wait_a_moment
 
 LOCAL_HOSTS = {"localhost", "127.0.0.1", "::1"}
@@ -58,6 +58,10 @@ def create_app(panel: Panel) -> Flask:
         if needs_token and not authorized():
             return _error("请输入访问口令", 401)
         return None
+
+    @app.before_request
+    def pass_on() -> Response | tuple[Response, int] | None:
+        return elsewhere.relay(panel.server, request) if panel.server and panel.away else None
 
     @app.after_request
     def harden(response: Response) -> Response:
@@ -125,9 +129,7 @@ def create_app(panel: Panel) -> Flask:
         if snapshot is None or kind not in {"csv", "json"}:
             return _error("还没有成绩可以导出", 404)
         body = to_csv(snapshot) if kind == "csv" else to_json(snapshot)
-        response = Response(body, mimetype="text/csv" if kind == "csv" else "application/json")
-        response.headers["Content-Disposition"] = f"attachment; filename=ruc-score.{kind}"
-        return response
+        return elsewhere.attachment(body, kind)
 
     # ---- 选课 ----
 
@@ -215,6 +217,47 @@ def create_app(panel: Panel) -> Flask:
         panel.logout()
         return jsonify(ok=True)
 
+    # ---- 放到服务器上运行 ----
+
+    @app.before_request
+    def private() -> tuple[Response, int] | None:
+        """要填服务器的密码，所以只能在这台电脑上打开的面板里操作，不能经过局域网。"""
+        if not request.path.startswith("/api/server"):
+            return None
+        if panel.demo or panel.outbox:
+            return _error("这里不能再放到服务器上", 400)
+        if panel.config.web.host not in LOCAL_HOSTS:
+            hint = "面板开放给了别的设备，在这里填服务器的密码不安全，请先改回只给本机用"
+            return _error(hint, 400)
+        return None
+
+    @app.post("/api/server/look")
+    def look_at_server() -> Response:
+        return jsonify(panel.look_at_server(**_texts("address", "port", "user")))
+
+    @app.post("/api/server")
+    def set_up_server() -> Response:
+        fields = ("address", "port", "user", "fingerprint", "password", "key", "passphrase")
+        panel.set_up_server(**_texts(*fields))
+        return jsonify(ok=True)
+
+    @app.post("/api/server/<action>")
+    def act_on_server(action: str) -> Response | tuple[Response, int]:
+        server = panel.the_server()
+        actions = {
+            "answer": lambda: server.answer(str(_body().get("choice"))),
+            "dismiss": server.dismiss_setup,
+            "retry": server.nudge,
+            "back": server.bring_back,
+            "stay": server.stay,
+            "give-up": server.give_up,
+            "forget": server.forget,
+        }
+        if action not in actions:
+            return _error("没有这个地址", 404)
+        actions[action]()
+        return jsonify(ok=True)
+
     # ---- 程序本身 ----
 
     @app.post("/api/app/show")
@@ -258,6 +301,11 @@ def create_app(panel: Panel) -> Flask:
 def _body() -> dict[str, Any]:
     data = request.get_json(silent=True)
     return data if isinstance(data, dict) else {}
+
+
+def _texts(*names: str) -> dict[str, str]:
+    body = _body()
+    return {name: str(body.get(name) or "") for name in names}
 
 
 def _error(message: str, status: int, code: str = "") -> tuple[Response, int]:

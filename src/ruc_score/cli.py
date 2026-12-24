@@ -10,7 +10,6 @@ import signal
 import sys
 import tempfile
 from datetime import datetime
-from logging.handlers import RotatingFileHandler
 from pathlib import Path
 
 import click
@@ -20,7 +19,7 @@ from rich.logging import RichHandler
 from rich.markup import escape
 from rich.table import Table
 
-from ruc_score import __version__, autostart, messages
+from ruc_score import __version__, autostart, logs, messages
 from ruc_score.client import Session
 from ruc_score.config import Config, default_home, load_config
 from ruc_score.errors import ConfigError, LoginRequired, RucScoreError
@@ -30,9 +29,9 @@ from ruc_score.login import LoginService, PendingWeChat
 from ruc_score.models import CHINA, Course, Snapshot
 from ruc_score.monitor import Monitor, Result, Status
 from ruc_score.notify import CHANNELS, Notifier
-from ruc_score.storage import State, Vault, export_session, generate_key, private_dir
+from ruc_score.remote.place import insist_here, runs_on
+from ruc_score.storage import State, Vault, export_session, generate_key
 
-LOG_FILE = "ruc-score.log"
 log = logging.getLogger(__name__)
 console = Console(highlight=False)
 errors = Console(highlight=False, stderr=True)
@@ -47,21 +46,10 @@ def cli(verbose: bool) -> None:
     第一次使用：先运行 login 登录，再运行 web 打开面板。
     """
     if sys.stderr is None:  # 开机自启的后台进程没有终端
-        log_file = default_home(os.environ) / LOG_FILE
-        private_dir(log_file.parent)
-        handler: logging.Handler = RotatingFileHandler(
-            log_file, maxBytes=512 * 1024, backupCount=1, encoding="utf-8"
-        )
-        handler.setFormatter(logging.Formatter("%(asctime)s %(message)s"))
+        handler = logs.to_file(default_home(os.environ))
     else:
         handler = RichHandler(console=console, show_path=False, show_level=verbose)
-    logging.basicConfig(
-        level=logging.DEBUG if verbose else logging.INFO,
-        format="%(message)s",
-        datefmt="%H:%M:%S",
-        handlers=[handler],
-    )
-    logging.getLogger("urllib3").setLevel(logging.INFO)  # 它的调试日志里有带密钥的地址
+    logs.configure(handler, logging.DEBUG if verbose else logging.INFO)
 
 
 def main() -> None:
@@ -344,6 +332,8 @@ def _status_rows(config: Config, state: State) -> list[tuple[str, str]]:
     rows.append(("最近成功查分", checked))
     if state.last_error:
         rows.append(("最近的问题", state.last_error))
+    if host := runs_on(config.home):
+        rows.insert(0, ("运行在", f"服务器 {host}，以下是最近一次从那里抄来的"))
     channels = "、".join(CHANNELS[c["type"]].label for c in config.notify if c["type"] in CHANNELS)
     rows.append(("通知渠道", channels or "未配置"))
     rows.append(("数据目录", str(config.home)))
@@ -369,6 +359,7 @@ def web(host: str | None, port: int | None, no_browser: bool, demo: bool, stop: 
     config.web.port = port or (8766 if demo else config.web.port)
     if stop:
         console.print("已停止" if panel.stop(config) else "没有正在运行的面板")
+        _mention_server(config)
     else:
         _exit_cleanly_on_sigterm()
         panel.serve(config, open_browser=not no_browser, demo=demo)
@@ -396,9 +387,10 @@ def autostart_command(off: bool) -> None:
         existed = autostart.disable()
         panel.stop(config)
         console.print("已取消开机自启" if existed else "没有开启过开机自启")
+        _mention_server(config)
         return
     panel.stop(config)  # 换成新启动的这一个，升级之后重新运行本命令即可生效
-    autostart.enable(config.home / LOG_FILE)
+    autostart.enable(config.home / logs.FILE)
     if not panel.wait_until_running(config):
         raise ConfigError(f"已设为开机自启，但面板没能启动，原因见 {_where_is_the_log(config)}")
     console.print("[green]已开启[/green]：面板正在后台运行，以后开机也会自动启动")
@@ -407,10 +399,15 @@ def autostart_command(off: bool) -> None:
         console.print("[yellow]还没有设置通知渠道，出分时不会提醒，请在面板的设置里添加[/yellow]")
 
 
+def _mention_server(config: Config) -> None:
+    if runs_on(config.home):
+        console.print("服务器上的查分和选课照常运行，要停下来，请在面板的「设置」里搬回这台电脑")
+
+
 def _where_is_the_log(config: Config) -> str:
     if platform.system() == "Linux":
         return "journalctl --user -u ruc-score"
-    return str(config.home / LOG_FILE)
+    return str(config.home / logs.FILE)
 
 
 # ---- 通知 ----
@@ -448,6 +445,7 @@ def keygen() -> None:
 def export_session_command(key: str | None) -> None:
     """导出加密后的登录状态，用作 GitHub Secret RUC_SCORE_SESSION。"""
     config = load_config()
+    insist_here(config.home)
     state = config.store().load()
     if state.session is None:
         raise LoginRequired("还没有登录，请先运行 `ruc-score login`")

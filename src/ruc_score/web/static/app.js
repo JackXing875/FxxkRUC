@@ -2,6 +2,7 @@ import { api, h, slot, tell, toast, when } from './dom.js';
 import { openLogin } from './login.js';
 import overview, { announcement, unseen } from './views/overview.js';
 import picks from './views/picks.js';
+import { announceMove } from './views/server.js';
 import settings from './views/settings.js';
 import simulator from './views/simulator.js';
 import transcript from './views/transcript.js';
@@ -24,7 +25,7 @@ let timer;
 let checkedBefore;
 
 const actions = {
-  login: () => openLogin(state.account, () => schedule(400)), // 等后台开始查分，再来看新的状态
+  login: () => openLogin(state.account, state.server?.phase === 'there', () => schedule(400)), // 等后台开始查分，再来看新的状态
   refresh,
   async check() {
     checkedBefore = state.monitor.checked_at ?? 0;
@@ -66,12 +67,14 @@ async function refresh() {
   if (!offline.hidden) return;
   announce();
   report(before?.picks.targets ?? []);
+  announceMove(before?.server, state.server);
   draw();
 }
 
 function pace() {
   if (document.hidden || !state) return 30000;
-  if (state.monitor.activity !== 'idle') return 1200;
+  const { phase = 'here', doing } = state.server ?? {};
+  if (state.monitor.activity !== 'idle' || state.setup?.running || doing || ['moving', 'leaving'].includes(phase)) return 1200;
   return view === picks ? 3000 : 10000;
 }
 

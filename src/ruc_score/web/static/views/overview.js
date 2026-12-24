@@ -1,6 +1,7 @@
 import { distribution, trend } from '../charts.js';
 import { badge, courseTable, pair, termName } from '../courses.js';
-import { busy, clauses, count, fixed, gradePoint, h, plain, since, slot, when } from '../dom.js';
+import { api, busy, clauses, count, fixed, gradePoint, h, plain, since, slot, when } from '../dom.js';
+import { lostContact } from './server.js';
 
 const SCORE_PAGE = 'https://jw.ruc.edu.cn/Njw2017/index.html#/student/course-score-search/';
 const LOG_SHOWN = 8;
@@ -19,30 +20,34 @@ export default function overview(root, actions) {
   const log = slot(root, { class: 'log section' });
 
   return function render(state) {
-    const { account, demo, grades, history, monitor, scale } = state;
+    const { account, demo, grades, history, monitor, scale, server } = state;
+    const lost = lostContact(server);
+    const away = !lost && server?.phase === 'there';
     const changes = unseen(history);
     const before = history.findLast((entry) => entry.unseen)?.gpa_before;
     const term = currentTerm(grades);
     const fresh = new Set(changes.map((one) => one.course.id));
 
-    status([account?.id, monitor, changes, term], () => headline(state, changes, term, actions));
+    status([account?.id, monitor, changes, term, lost], () => headline(state, changes, term, actions, lost));
     // 日期也要比：过了零点，「16:42」得改成「昨天 16:42」
     const today = new Date().toDateString();
     news([changes, term?.name, today], () => changes.length > 0 && h('ol', null, changes.map((one) => newsItem(one, term))));
     totals([grades, before], () => grades?.courses.length > 0 && totalsCard(grades, before));
     const expired = account?.expires_at < Date.now() / 1000;
-    notes([account, expired, today, demo, monitor.channels, monitor.undelivered, grades?.evaluation_pending], () => [
-      account?.expiring && !needsLogin(account, monitor) && renewal(account, expired, actions),
+    const alone = away && monitor.channels === 1 && monitor.desktop;
+    notes([account, expired, today, demo, alone, away, monitor.channels, monitor.undelivered, grades?.evaluation_pending], () => [
+      account?.expiring && !lost && !needsLogin(account, monitor) && renewal(account, expired, away, actions),
       grades?.evaluation_pending &&
         note('有课没评教', '成绩被教务系统藏起来了。', link(SCORE_PAGE, '去评教')),
       monitor.undelivered &&
         note('有渠道没收到上次的通知', `${monitor.undelivered}。`, link('#/settings', '检查设置')),
       account && !demo && !monitor.channels &&
         note('还没设置通知', '出分只会显示在这里。', link('#/settings', '设置通知')),
+      alone && note('手机上收不到通知', '现在只在电脑上弹，电脑关着就收不到。', link('#/settings', '加一个渠道')),
       demo && note('这是演示', '数据都是虚构的，点「立即检查」看看出分时的样子。'),
     ]);
-    courses([account?.id, monitor.channels, changes, grades], () =>
-      grades?.courses.length ? termSection(term, fresh) : steps(account, monitor.channels));
+    courses([account?.id, monitor.channels, changes, grades, away], () =>
+      grades?.courses.length ? termSection(term, fresh) : steps(account, monitor.channels, away));
     const released = grades?.courses.filter((course) => course.score) ?? [];
     const named = { ids: fresh, name: changes.every((one) => kindOf(one) === 'scored') ? '新出的' : '有更新的' };
     // 第一个学期的课上面都列着，还用不着画图
@@ -79,9 +84,10 @@ const link = (href, text) =>
 const note = (title, detail, action) => h('p', null, h('b', null, title), h('span', null, detail), action);
 
 /** 密码登录能用 7 天。到期后教务系统的登录还在，不会马上断，电脑睡一次就断了。 */
-function renewal({ expires_at: expires }, expired, actions) {
+function renewal({ expires_at: expires }, expired, away, actions) {
   const title = expired ? '自动登录到期了' : '登录快到期了';
-  const detail = `${expired ? '现在还查得了' : since('自动登录到', expires)}，之后电脑睡眠或关机久了，就要重新登录。`;
+  const when = away ? '服务器重启过' : '电脑睡眠或关机久了';
+  const detail = `${expired ? '现在还查得了' : since('自动登录到', expires)}，之后${when}，就要重新登录。`;
   return note(title, detail, h('button', { id: 'renew', class: 'quiet', onclick: actions.login }, '续期'));
 }
 
@@ -143,7 +149,7 @@ const remaining = (term) => (!term ? '' : term.pending ? `，还差${count(term.
 
 // ---- 一句话说清现状 ----
 
-function headline({ account, monitor }, news, term, actions) {
+function headline({ account, monitor, server }, news, term, actions, lost) {
   const { active, activity, status } = monitor;
   const checking = activity === 'checking';
   const problem = ['busy', 'unreachable'].includes(status) && monitor.problem;
@@ -157,6 +163,10 @@ function headline({ account, monitor }, news, term, actions) {
     { id: 'check', 'aria-disabled': checking && 'true', onclick: busy(actions.check) },
     checking ? '正在检查' : '立即检查',
   );
+  const again = async () => {
+    await api('server/retry', { method: 'POST' });
+    await actions.refresh();
+  };
   const say = (title, detail, button) => [
     h('h1', { tabindex: -1 }, clauses(title)),
     h('p', { class: 'sub' }, clauses(detail)),
@@ -169,10 +179,15 @@ function headline({ account, monitor }, news, term, actions) {
   ];
 
   const tail = remaining(term);
+  if (lost) {
+    const retry = lost.retry && h('button', { id: 'retry', onclick: busy(again) }, '再试');
+    return news.length ? say(newsTitle(news) + tail, [breakdown(news), `${lost.title}。${lost.detail}`], retry) : say(lost.title, lost.detail, retry);
+  }
+  const where = server?.phase === 'there' ? '在服务器上运行。' : '';
   const checked = !active
     ? `现在不在查分时段（北京时间 ${monitor.active_hours}），只维持登录。${last}。`
     : monitor.checked_at
-      ? `${since('上次检查', monitor.checked_at)}${next}。`
+      ? `${where}${since('上次检查', monitor.checked_at)}${next}。`
       : '马上开始第一次检查。';
 
   if (news.length) {
@@ -308,7 +323,7 @@ function termSection(term, fresh) {
 const heading = (title, action) => h('div', { class: 'heading' }, h('h2', null, title), action);
 
 /** 还没有成绩时，写着要做的三件事，做完一件淡下去一件。 */
-function steps(account, channels) {
+function steps(account, channels, away) {
   const step = (done, title, text, action) =>
     h('li', { class: done ? 'done' : '' }, h('h3', null, title), h('p', null, h('span', null, text), action));
   return h(
@@ -321,7 +336,7 @@ function steps(account, channels) {
       channels ? `已经设了${count(channels, '个')}。` : '微信、邮箱、钉钉、飞书都可以，发条测试看看收不收得到。',
       link('#/settings', '去设置'),
     ),
-    step(false, '剩下的等它查', '只要程序开着、电脑没睡眠，关掉窗口也接着查，一出分就通知你。'),
+    step(false, '剩下的等它查', away ? '在服务器上运行，电脑关着也接着查，一出分就通知你。' : '只要程序开着、电脑没睡眠，关掉窗口也接着查，一出分就通知你。'),
   );
 }
 

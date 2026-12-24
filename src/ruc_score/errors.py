@@ -67,3 +67,13 @@ class EnrollError(RucScoreError):
 
 class NotifyError(RucScoreError):
     """某个通知渠道发送失败。"""
+
+
+class ServerError(RucScoreError):
+    """本人用来部署的那台服务器出了问题。学校的服务器出问题是 :class:`NetworkError`。"""
+
+
+class Elsewhere(RucScoreError):
+    """查分和选课正在服务器上运行，这台电脑上不能再开一份，否则两边会互相挤掉登录。"""
+
+    exit_code = 2

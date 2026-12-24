@@ -240,7 +240,7 @@ def test_closing_the_window_is_explained_once(
 ) -> None:
     app.window_closed()
     app.window_closed()
-    assert [title for title, _ in ui[0].balloons] == ["RUC-Score 还在后台查分"]
+    assert [title for title, _ in ui[0].balloons] == ["RUC-Score 还在后台运行"]
     assert Memo.load(config.home / "desktop.json").noticed
 
 

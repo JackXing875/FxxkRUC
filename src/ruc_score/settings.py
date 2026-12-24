@@ -1,4 +1,4 @@
-"""在面板里修改设置：读写 config.toml，保留其中的注释；密钥只进不出。"""
+"""在面板里修改设置：读写 config.toml，保留其中的注释；密钥不给页面看。"""
 
 from __future__ import annotations
 
@@ -62,16 +62,37 @@ def save(config: Config, data: dict[str, Any]) -> Config:
     sections = {name: data[name] for name in _SECTIONS if isinstance(data.get(name), dict)}
     if not isinstance(submitted, list) or len(sections) < len(_SECTIONS):
         raise ConfigError(STALE)
+    stored = stored_channels(config)
+    return _write(config, sections, [restore(channel, stored) for channel in submitted])
+
+
+def pack(config: Config) -> dict[str, Any]:
+    """正在用的全部设置，搬到另一台机器上用。面板的地址和口令各是各的，不搬。"""
+    return {
+        **{name: asdict(getattr(config, name)) for name in _SECTIONS},
+        "notify": config.notify,
+    }
+
+
+def unpack(config: Config, data: dict[str, Any]) -> Config:
+    """换成从另一台机器搬来的设置。配置来自环境变量的话，还是以那里的为准。"""
+    if config.read_only:
+        return config
+    channels = [channel for channel in data["notify"] if channel not in config.env_notify]
+    return _write(config, {name: data[name] for name in _SECTIONS}, channels)
+
+
+def _write(config: Config, sections: dict[str, Any], channels: list[dict[str, Any]]) -> Config:
     doc = _read(config)
-    stored = doc.unwrap().get("notify", [])
-    channels = [restore(channel, stored) for channel in submitted]
     for name, kind in _SECTIONS.items():
         _merge_section(doc, name, sections[name], asdict(kind()))
     _replace_channels(doc, channels)
 
     fresh = build_config(doc.unwrap(), config.home)
     Notifier(fresh.notify)
-    write_private(config.path, tomlkit.dumps(doc).encode())
+    text = tomlkit.dumps(doc).encode()
+    if not config.path.exists() or config.path.read_bytes() != text:
+        write_private(config.path, text)
     return replace(
         config,
         monitor=fresh.monitor,

@@ -5,7 +5,6 @@ from __future__ import annotations
 from dataclasses import asdict, replace
 from typing import Any
 
-from ruc_score import __version__
 from ruc_score.client.courses import Section
 from ruc_score.diff import Change
 from ruc_score.errors import StateError
@@ -19,21 +18,20 @@ from ruc_score.storage import HistoryEntry, State
 HISTORY_SHOWN = 60
 
 
-def build(
-    monitor: Monitor, picker: Picker, *, demo: bool, autostart: bool | None = None
-) -> dict[str, Any]:
-    """``autostart`` 是桌面版开机时会不会自动启动，网页版没有这一项。"""
-    state = monitor.store.load()
+def build(monitor: Monitor, picker: Picker, *, away: bool = False) -> dict[str, Any]:
+    """``away``：在服务器上运行，但是现在连不上，显示的是这台电脑上留的底。"""
+    state, picks = monitor.store.load(), _picks(picker)
+    watching = _monitor(monitor, state)
+    if away:  # 现在到底怎么样，不知道
+        watching.update(activity="idle", status="", problem="", undelivered="", next_at=0.0)
+        picks.update(phase="unknown", problem="", next_at=0.0)
     return {
-        "version": __version__,
-        "demo": demo,
-        "autostart": autostart,
         "scale": SCALE,
         "account": _account(state, monitor.now()),
-        "monitor": _monitor(monitor, state),
+        "monitor": watching,
         "grades": _grades(state.snapshot) if state.snapshot else None,
         "history": [_entry(entry, state) for entry in reversed(state.history[-HISTORY_SHOWN:])],
-        "picks": _picks(picker),
+        "picks": picks,
     }
 
 
@@ -69,6 +67,7 @@ def _monitor(monitor: Monitor, state: State) -> dict[str, Any]:
         "active": monitor.config.monitor.is_active(monitor.now()),
         "active_hours": monitor.config.monitor.active_hours,
         "channels": len(monitor.notifier.channels),
+        "desktop": "desktop" in monitor.notifier.channels,
         "undelivered": monitor.undelivered,
     }
 

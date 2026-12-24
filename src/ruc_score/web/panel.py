@@ -1,21 +1,48 @@
-"""面板的后台：查分和选课的线程，以及进行中的登录。"""
+"""面板的后台：查分和选课的线程，以及进行中的登录。
+
+查分和选课可以放到服务器上运行，见 ``remote/server.py``。那时这里的线程都停着，
+页面上的内容和操作经它转给那边。
+"""
 
 from __future__ import annotations
 
 import base64
+import logging
 import secrets
 import time
 from threading import Event, Lock, Thread
-from typing import Any, Protocol
+from typing import TYPE_CHECKING, Any, Literal, Protocol
 
-from ruc_score import autostart, doctor, messages, settings, update
+from ruc_score import __version__, autostart, doctor, messages, settings, update
 from ruc_score.client import Session
-from ruc_score.errors import ApiError, ConfigError, LoginFailed, NetworkError, NotifyError
+from ruc_score.config import Config
+from ruc_score.errors import (
+    ApiError,
+    ConfigError,
+    LoginFailed,
+    NetworkError,
+    NotifyError,
+    ServerError,
+)
 from ruc_score.login import PendingPassword, PendingWeChat
-from ruc_score.monitor import Monitor, Result
+from ruc_score.monitor import Monitor, Result, Status
 from ruc_score.notify import Notifier
 from ruc_score.picker import Picker
+from ruc_score.remote.outbox import Outbox
+from ruc_score.remote.place import Place
 from ruc_score.web import view
+
+if TYPE_CHECKING:
+    from ruc_score.remote.server import Server
+
+HALT_SECONDS = 150
+"""停下查分和选课时最多等多久。学校的网站慢的时候，一次查询就要一两分钟。"""
+
+Standing = Literal["ok", "signed_out", "expired", "lost"]
+"""图标上要不要提醒：没登录过，登录过期了，或者连不上那台服务器。"""
+
+
+log = logging.getLogger(__name__)
 
 
 class Shell(Protocol):
@@ -36,12 +63,15 @@ class Panel:
         token: str = "",
         demo: bool = False,
         shell: Shell | None = None,
+        outbox: Outbox | None = None,
     ) -> None:
         self.monitor = monitor
         self.picker = Picker(monitor)
         self.token = token
         self.demo = demo
         self.shell = shell
+        self.outbox = outbox
+        """在服务器上运行时，要让本人的电脑弹出来的通知。"""
         self.id = secrets.token_hex(8)
         """同一台机器上可能有几个人的面板，靠它认出自己的。"""
         self.leaving = Event()
@@ -49,30 +79,99 @@ class Panel:
         self._pending: PendingWeChat | PendingPassword | None = None
         self._login = Lock()
         """学校的登录流程是有状态的，页面上的重复点击要排队。"""
-        self._threads = [
-            Thread(target=monitor.watch, args=(self._changed,), name="monitor", daemon=True),
-            Thread(target=self.picker.run, name="picker", daemon=True),
-        ]
+        self._threads: list[Thread] = []
+        self.server: Server | None = None
+        """没有放到服务器上的话，连 SSH 的组件都不载入，多数人用不着。"""
+        if Place.load(self.config.home):
+            self.the_server()
 
     def start(self) -> None:
+        if self.away:
+            log.info("查分和选课在服务器上运行，这台电脑上不运行")
+        else:
+            self._launch()
+        if self.server:
+            self.server.start()
+
+    def stop(self) -> None:
+        if self.server:
+            self.server.stop()
+        self._stop_threads(timeout=3)
+
+    def _launch(self) -> None:
+        self._threads = [
+            Thread(target=self.monitor.watch, args=(self.changed,), name="monitor", daemon=True),
+            Thread(target=self.picker.run, name="picker", daemon=True),
+        ]
         for thread in self._threads:
             thread.start()
 
-    def stop(self) -> None:
+    def _stop_threads(self, timeout: float) -> bool:
+        """返回是不是都停下来了。"""
         self.monitor.stop()
         self.picker.stop()
+        deadline = time.monotonic() + timeout
         for thread in self._threads:
-            thread.join(timeout=3)
+            thread.join(timeout=max(deadline - time.monotonic(), 0))
+        return not any(thread.is_alive() for thread in self._threads)
 
-    def _changed(self, result: Result | None = None) -> None:
+    # ---- 换个地方运行，见 remote/server.py ----
+
+    @property
+    def config(self) -> Config:
+        return self.monitor.config
+
+    @property
+    def away(self) -> bool:
+        """查分和选课现在不在这台电脑上运行。"""
+        return self.server is not None and self.server.away
+
+    def the_server(self) -> Server:
+        if self.server is None:
+            from ruc_score.remote.server import Server
+
+            self.server = Server(self)
+        return self.server
+
+    def halt(self) -> None:
+        """停下查分和选课。登录到一半的也作废。"""
+        stopped = self._stop_threads(HALT_SECONDS)
+        if not stopped or not self.monitor.retire(HALT_SECONDS):
+            raise ServerError("正在进行的查分一直没有停下来，过几分钟再试")
+        self._pending = None
+
+    def resume(self, config: Config | None = None) -> None:
+        """用保存的内容，从头开始查分和选课。"""
+        self.monitor = Monitor(config or self.config, attended=True)
+        self.picker = Picker(self.monitor)
+        self._launch()
+        self.changed()
+
+    def mirror(self, config: Config) -> None:
+        self.monitor.reconfigure(config)
+
+    def changed(self, result: Result | None = None) -> None:
         if self.shell:
             self.shell.refresh(result)
 
     # ---- 查看 ----
 
     def view(self) -> dict[str, Any]:
-        startup = autostart.enabled() if self.shell else None
-        return view.build(self.monitor, self.picker, demo=self.demo, autostart=startup)
+        server, away = self.server, self.away
+        found = server.latest() if server and away else None
+        if found is None:
+            found = view.build(self.monitor, self.picker, away=away)
+        setup = server.setup if server else None
+        return {
+            **found,
+            "version": __version__,
+            "demo": self.demo,
+            "autostart": autostart.enabled() if self.shell else None,
+            "server": server.view() if server else None,
+            "setup": setup.view() if setup else None,
+            "move": self.outbox.move if self.outbox else "",
+            "notes": self.outbox.collect() if self.outbox else [],
+        }
 
     def mark_seen(self, until: float | None = None) -> None:
         """``until`` 是页面上最晚一条的时间，在它之后的还没显示出来，不算看过。"""
@@ -80,13 +179,36 @@ class Panel:
         with self.monitor.store.update() as state:
             # 钟快的时候记下的，会比现在还晚；照着它记，接下来几小时新出的就都算看过了
             state.seen_at = max(state.seen_at, min(until or now, now))
-        self._changed()
+        self.changed()
+
+    # ---- 图标要知道的 ----
 
     def unseen(self) -> int:
         """有几门课的变动还没看过。"""
+        there = self.server.unseen() if self.server and self.away else None
+        if there is not None:
+            return there
         state = self.monitor.store.load()
         fresh = [entry for entry in state.history if entry.at > state.seen_at]
         return len({change.course.identity for entry in fresh for change in entry.changes})
+
+    def standing(self) -> Standing:
+        server = self.server if self.away else None
+        if server and server.link in {"lost", "gone", "refused", "taken"}:
+            return "lost"
+        signed_in = server.signed_in() if server else None
+        if signed_in is None:
+            signed_in = self.monitor.store.load().session is not None
+        result = server.last_result if server else self.monitor.last_result
+        expired = result and result.status is Status.LOGIN_REQUIRED
+        return "signed_out" if not signed_in else "expired" if expired else "ok"
+
+    def check_soon(self) -> None:
+        """在图标上点了「立即检查」。"""
+        if self.server and self.away:
+            self.server.check_soon()
+        else:
+            self.monitor.check_soon()
 
     # ---- 登录 ----
 
@@ -132,7 +254,7 @@ class Panel:
     def logout(self) -> None:
         self.monitor.login.logout()
         self.monitor.cancel_prompt.set()
-        self._changed()
+        self.changed()
 
     def _password_login(self) -> PendingPassword:
         if not isinstance(self._pending, PendingPassword):
@@ -145,6 +267,41 @@ class Panel:
         self.monitor.check_soon()
         self.picker.hurry()
         return {"done": True, "name": session.name}
+
+    # ---- 放到服务器上 ----
+
+    def look_at_server(self, address: str, port: str, user: str) -> dict[str, Any]:
+        """连上看一眼它的指纹，还没有把密码交给它。"""
+        from ruc_score.remote.ssh import Address, host_key, known
+
+        found = Address.parse(address, port, user)
+        key = host_key(found)
+        return {
+            "address": found.host,
+            "port": str(found.port),
+            "user": found.user,
+            "fingerprint": key.fingerprint,
+            "kind": key.kind,
+            "known": known(found, key),
+        }
+
+    def set_up_server(
+        self,
+        address: str,
+        port: str,
+        user: str,
+        fingerprint: str,
+        password: str,
+        key: str,
+        passphrase: str,
+    ) -> None:
+        from ruc_score.remote.ssh import Address, Key
+
+        if not password and not key:
+            raise ServerError("请填写密码，或者选一个私钥文件")
+        private = Key.private(key, passphrase) if key else None
+        found = Address.parse(address, port, user)
+        self.the_server().set_up(found, fingerprint, password, private)
 
     # ---- 设置 ----
 
@@ -179,8 +336,10 @@ class Panel:
     def diagnose(self) -> list[dict[str, str]]:
         if self.demo:
             raise ConfigError("演示没有连学校，不用诊断")
-        kind = "桌面版" if self.shell else "网页版"
+        kind = "桌面版" if self.shell else "服务器上的" if self.outbox else "网页版"
         found = [{"level": "", "name": "版本", "detail": doctor.about(kind)}]
+        if self.server and self.away:
+            return found + self.server.diagnose()
         for name, outcome in doctor.run(self.monitor.config, self.monitor):
             found.append({"level": outcome.level, "name": name, "detail": outcome.detail})
         return found

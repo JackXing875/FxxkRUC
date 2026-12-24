@@ -55,6 +55,29 @@ export function choice(label, options, current, onchange) {
   );
 }
 
+/** 左边写是什么，右边是内容。 */
+export const group = (title, ...content) =>
+  h('section', { class: 'group' }, h('header', null, h('h2', null, title)), h('div', null, content));
+
+/** 要本人点头的事。关掉窗口就是不要。 */
+export function confirm(title, texts, yes) {
+  return new Promise((resolve) => {
+    const dialog = h(
+      'dialog',
+      { class: 'ask', 'aria-labelledby': 'ask' },
+      h('h2', { id: 'ask' }, title),
+      texts.map((text) => h('p', null, clauses(text))),
+      h('div', { class: 'row' }, h('button', { class: 'primary', onclick: () => dialog.close('yes') }, yes), h('button', { onclick: () => dialog.close('') }, '取消')),
+    );
+    dialog.addEventListener('close', () => {
+      dialog.remove();
+      resolve(dialog.returnValue === 'yes');
+    });
+    document.body.append(dialog);
+    dialog.showModal();
+  });
+}
+
 // ---- 格式 ----
 
 /**

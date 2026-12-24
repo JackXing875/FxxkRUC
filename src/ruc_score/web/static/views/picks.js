@@ -1,5 +1,6 @@
 import { badge } from '../courses.js';
-import { api, busy, clauses, h, plain, slot, tell, toast, when } from '../dom.js';
+import { api, busy, clauses, confirm, h, plain, slot, tell, toast, when } from '../dom.js';
+import { lostContact } from './server.js';
 
 const PACES = [15, 30, 60];
 const SHOWN = 200; // 一类课可能有几百个班，太多了就请人搜
@@ -91,7 +92,7 @@ export default function picks(root, actions) {
     if (!questions.length) {
       await actions.refresh();
       toast(state.picks.on ? '加进清单了，有名额就替你选' : '加进清单了，点「开始」才会选');
-    } else if (await confirm(`加入《${section.name}》？`, questions)) {
+    } else if (await confirm(`加入《${section.name}》？`, questions.map(({ text }) => text), '加入')) {
       await add(section, [...agreed, ...questions.map(({ key }) => key)]);
     }
   }
@@ -114,11 +115,12 @@ export default function picks(root, actions) {
 
   function draw() {
     if (!state || !root.contains(header)) return;
-    const { account, monitor, picks } = state;
+    const { account, monitor, picks, server } = state;
     const { targets } = picks;
+    const lost = lostContact(server);
     const waiting = targets.filter((one) => one.status === 'waiting');
     const stuck = picks.on && waiting.length > 0 && picks.phase;
-    tell(status, account ? sentence(picks, waiting) : '登录之后，把想选的班加进清单，有名额就自动替你选。');
+    tell(status, lost ? `${lost.title}。` : account ? sentence(picks, waiting) : '登录之后，把想选的班加进清单，有名额就自动替你选。');
     controls([account?.id, stuck, waiting.length > 0, picks.on], () => [
       (!account || stuck === 'login') && h('button', { id: 'relogin', class: 'primary', onclick: actions.login }, account ? '重新登录' : '登录'),
       ['aside', 'trouble'].includes(stuck) && h('button', { id: 'now', onclick: busy(() => api('picks/now', { method: 'POST' }).then(actions.refresh)) }, '现在就看'),
@@ -132,7 +134,8 @@ export default function picks(root, actions) {
     shelf.hidden = !account || !finder.open;
     places([finder.rounds, finder.round, finder.categories, finder.category], shelves);
     results();
-    notes([Boolean(account), monitor.channels], () => advice(account && !monitor.channels));
+    const away = server && !['here', 'left'].includes(server.phase);
+    notes([Boolean(account), monitor.channels, away], () => advice(account && !monitor.channels, away));
     log([picks.events, new Date().toDateString()], () => picks.events.length > 0 && [
       h('div', { class: 'heading' }, h('h2', null, '动态')),
       h('ol', null, picks.events.map(({ at, name, text }) => h('li', null, h('time', null, when(at)), h('p', null, h('b', null, name), text)))),
@@ -244,9 +247,9 @@ const summary = (matching, sections, loading) => {
 
 const note = (title, detail, action) => h('p', null, h('b', null, title), h('span', null, detail), action);
 
-const advice = (silent) => [
+const advice = (silent, away) => [
   silent && note('还没设置通知', '选上了只会显示在这里。', h('a', { href: '#/settings' }, '设置通知')),
-  note('电脑要开着', '睡眠、关机、退出 RUC-Score，就没法看名额了。笔记本请插着电源，合上盖子多半会睡眠。'),
+  !away && note('电脑要开着', '睡眠、关机、退出 RUC-Score，就没法看名额了。合上盖子多半会睡眠。', h('a', { href: '#/settings' }, '放到服务器上')),
   note('别同时用官网', '两边登录会互相挤掉。要用官网，先点暂停，用完再点开始。'),
   note('只选课，不退课', '时间冲突的、要先退掉别的班的，只提醒你，不替你选。'),
 ];
@@ -272,23 +275,4 @@ function row(one, { buttons, note: reason, side, tags = [] }) {
     side,
     h('div', { class: 'act' }, buttons),
   );
-}
-
-/** 要本人点头的事。关掉窗口就是不要。 */
-function confirm(title, questions) {
-  return new Promise((resolve) => {
-    const dialog = h(
-      'dialog',
-      { class: 'ask', 'aria-labelledby': 'ask' },
-      h('h2', { id: 'ask' }, title),
-      questions.map(({ text }) => h('p', null, clauses(text))),
-      h('div', { class: 'row' }, h('button', { class: 'primary', onclick: () => dialog.close('yes') }, '加入'), h('button', { onclick: () => dialog.close('') }, '取消')),
-    );
-    dialog.addEventListener('close', () => {
-      dialog.remove();
-      resolve(dialog.returnValue === 'yes');
-    });
-    document.body.append(dialog);
-    dialog.showModal();
-  });
 }

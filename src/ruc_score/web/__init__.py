@@ -14,6 +14,7 @@ import time
 import webbrowser
 from collections.abc import Callable, Iterator
 from ctypes import wintypes
+from pathlib import Path
 from threading import Thread
 from typing import Any
 
@@ -24,6 +25,7 @@ from waitress.server import create_server
 from ruc_score.config import Config
 from ruc_score.errors import ConfigError
 from ruc_score.monitor import Monitor
+from ruc_score.remote.outbox import Outbox
 from ruc_score.storage import write_private
 from ruc_score.web.app import COOKIE, HEADER, LOCAL_HOSTS, create_app
 from ruc_score.web.demo import demo_monitor
@@ -48,22 +50,37 @@ def serve(config: Config, *, open_browser: bool = True, demo: bool = False) -> N
 
 @contextlib.contextmanager
 def hosting(
-    config: Config, *, demo: bool = False, shell: Shell | None = None
+    config: Config,
+    *,
+    demo: bool = False,
+    shell: Shell | None = None,
+    at: Path | None = None,
+    outbox: Outbox | None = None,
 ) -> Iterator[tuple[str, Panel]]:
-    """启动面板和监控，给出面板的地址；离开时把它们停掉。"""
+    """启动面板和监控，给出面板的地址；离开时把它们停掉。
+
+    ``at`` 和 ``outbox`` 是在服务器上替本人的电脑运行时用的：不听端口，只听一个套接字文件，
+    能打开这个文件的只有同一个用户，所以也不用口令。
+    """
     source = demo_monitor() if demo else contextlib.nullcontext(Monitor(config, attended=True))
     with source as monitor:
         monitor.login.adopt_exported()
-        token = config.web.token if demo else token_for(config)
-        panel = Panel(monitor, token=token, demo=demo, shell=shell)
-        server = _listen(create_app(panel), config)
-        url = _url(config.web.host, server.effective_port)
+        token = config.web.token if demo or at else token_for(config)
+        panel = Panel(monitor, token=token, demo=demo, shell=shell, outbox=outbox)
+        app = create_app(panel)
+        server: Any
+        if at:
+            server = create_server(app, unix_socket=str(at), unix_socket_perms="600", threads=8)
+            url = ""
+        else:
+            server = _listen(app, config)
+            url = _url(config.web.host, server.effective_port)
         record = config.home / RECORD
         # 页面开着的时候连接不断，服务器自己的循环停不下来，所以让它在后台线程里跑
         Thread(target=server.run, name="web", daemon=True).start()
         panel.start()
         try:
-            if not demo:
+            if url and not demo:
                 about = {"url": url, "id": panel.id, "pid": os.getpid()}
                 write_private(record, json.dumps(about).encode())
             yield url, panel
@@ -71,7 +88,7 @@ def hosting(
             pass
         finally:
             panel.stop()
-            if not demo:
+            if url and not demo:
                 record.unlink(missing_ok=True)
             # 套接字要在服务器自己的线程里关。这时可能还有回复没收尾，它再报错也没有意义
             logging.getLogger("waitress").disabled = True
