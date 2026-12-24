@@ -173,8 +173,9 @@ polyline.running { stroke: var(--mute); }
 /* 放到服务器上：填地址和密码，再看着它一步一步装 */
 .server .address { display: grid; grid-template-columns: minmax(0, 1fr) 160px 90px; gap: 14px 16px; }
 .server .secret { display: grid; grid-template-columns: repeat(auto-fill, minmax(240px, 1fr)); gap: 14px 16px; }
-.server label { display: grid; gap: 4px; align-content: start; font-size: 14px; }
-.server .hint, .server .row, .server .problem:not(:empty) { margin-top: 14px; }
+.server label:not(.check) { display: grid; gap: 4px; align-content: start; font-size: 14px; }
+.server .hint, .server .row, .server .check, .server .problem:not(:empty) { margin-top: 14px; }
+.server .check + .hint { margin-top: 2px; }
 .server [type='file'] { padding: 4px; }
 .server ::file-selector-button { margin-right: 10px; padding: 2px 10px; background: transparent; border: 1px solid var(--line-2); border-radius: 3px; color: var(--accent); font: inherit; }
 .code { color: var(--ink); font-family: Consolas, Menlo, monospace; font-size: 13px; overflow-wrap: anywhere; user-select: all; }

@@ -505,6 +505,29 @@ def test_shut_out(
     assert computer.running
 
 
+@pytest.mark.parametrize(
+    ("before", "after"),
+    [
+        (deploy.NotInstalled("服务器上的程序不见了"), "here"),
+        (deploy.Taken("另一台电脑把它搬走了"), "here"),
+        (LoginRefused("服务器不认这台电脑的钥匙了"), "left"),
+    ],
+)
+def test_no_key_left_to_clean_up_with(
+    before: ServerError, after: str, there: There, computer: Computer
+) -> None:
+    """另一台电脑搬完，会把钥匙全收回，那就没有要删的了；一直就登录不了的，说不准删了没有。"""
+    server = moved(computer)
+    there.trouble["/api/state"] = there.trouble["status"] = before
+    step(server)
+    server.give_up()
+    there.trouble["remove"] = LoginRefused("服务器不认这台电脑的钥匙了")
+    step(server)
+    assert on_disk(computer) == after
+    server.forget()
+    assert on_disk(computer) == "here"
+
+
 def test_another_computer_put_its_own_there(there: There, computer: Computer) -> None:
     server = moved(computer)
     there.move, there.data = "move-2", {"state": State(owner="2024200002").to_dict()}

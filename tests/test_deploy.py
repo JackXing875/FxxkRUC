@@ -147,6 +147,7 @@ def test_install() -> None:
     assert deploy.CHECKSUMS["x86_64"] in python
     assert [text.split("/")[2] for text in python if text.startswith("https://")] == [
         "registry.npmmirror.com",
+        "mirror.nju.edu.cn",
         "github.com",
     ]
     assert setup[-1] == deploy.package()[0]
@@ -154,8 +155,8 @@ def test_install() -> None:
 
 
 def test_problems_are_passed_on() -> None:
-    wire = Wire(Done(1, "正在下载 Python\n".encode(), "没能下载 Python，这台服务器可能上不了外网"))
-    with pytest.raises(ServerError, match="没能装上 Python：没能下载 Python"):
+    wire = Wire(Done(1, "正在下载 Python（0 / 32 MB）\n".encode(), "下载不下来。过一会儿再试"))
+    with pytest.raises(ServerError, match="没能装上 Python：下载不下来"):
         deploy.install(wire, Machine("", "x86_64", ()), lambda _: None)
 
 

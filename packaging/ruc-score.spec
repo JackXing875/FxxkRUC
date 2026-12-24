@@ -51,7 +51,8 @@ components = [
 analysis = Analysis(
     [str(Path(SPECPATH) / "launch.py")],
     pathex=[str(SOURCE)],
-    datas=[*collect_data_files("ruc_score"), *components],
+    # 源码也带上：放到服务器上运行时，装过去的就是它
+    datas=[*collect_data_files("ruc_score", include_py_files=True), *components],
     hiddenimports=collect_submodules("ruc_score"),
     excludes=["doctest", "pdb", "pydoc", "setuptools", "tkinter", "unittest", "webview"],
 )

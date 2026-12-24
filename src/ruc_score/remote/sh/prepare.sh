@@ -4,6 +4,9 @@ user=$1
 
 if ! id "$user" >/dev/null 2>&1; then
   useradd --create-home --shell /bin/sh --comment RUC-Score "$user"
+elif [ "$(getent passwd "$user" | cut -d : -f 5)" != RUC-Score ]; then
+  echo "已经有一个叫 $user 的用户，它不是这个程序建的，请先给它改名" >&2
+  exit 1
 fi
 # 「*」是没有密码；默认的「!」是锁定，有的服务器不让锁定的用户登录
 usermod --password '*' "$user"

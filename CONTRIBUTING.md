@@ -35,6 +35,8 @@ mypy
 
 改了行为就加上测试，改了用法就同步修改文档。[tests/test_docs.py](tests/test_docs.py) 会检查文档里的命令、链接和配置样例还对不对得上。
 
+改了 `src/ruc_score/remote/` 里的安装、搬家和更新，还要在真的 Linux 服务器上走一遍，用法写在 [tests/test_server_live.py](tests/test_server_live.py) 开头。没有服务器也没关系，推送以后 CI 会跑。
+
 ## 代码在哪里
 
 | 位置 | 内容 |
@@ -47,6 +49,7 @@ mypy
 | `src/ruc_score/notify/`、`messages.py` | 通知渠道；通知的内容 |
 | `src/ruc_score/storage.py` | 加密的文件 |
 | `src/ruc_score/web/` | 面板。`static/` 里的文件由浏览器直接加载，没有构建步骤 |
+| `src/ruc_score/remote/` | 放到服务器上：连接、安装、搬数据，以及在服务器上运行的那一头。各个文件做什么，写在 `__init__.py` 里 |
 | `src/ruc_score/desktop/` | 桌面版的窗口和任务栏图标。窗口里显示的就是面板，所以界面只写一份 |
 | `packaging/` | 把桌面版打包成 Windows 安装程序 |
 
@@ -70,7 +73,7 @@ python packaging/build.py
 python packaging/smoke.py
 ```
 
-`build.py` 生成 `dist/RUC-Score-Setup.exe`，`smoke.py` 把安装、升级和卸载走一遍。改了 `pyproject.toml` 里的依赖，要重新锁定打包用的版本，命令写在 [packaging/requirements.in](packaging/requirements.in) 里。
+`build.py` 生成 `dist/RUC-Score-Setup.exe`，`smoke.py` 把安装、升级和卸载走一遍。改了 `pyproject.toml` 里的依赖，要重新锁定打包用的版本，命令写在 [packaging/requirements.in](packaging/requirements.in) 里；然后运行 `python packaging/server_lock.py`，服务器上装的也会换成同样的版本。
 
 ## 几条原则
 
@@ -78,6 +81,7 @@ python packaging/smoke.py
 - **只选本人加进清单的班，从不退课**。拿不准的时候（时间冲突、学校有提示、看不懂返回的数据）不提交，说清楚原因，由本人决定。
 - **密码只在本人勾选之后才保存**。只放在加密的状态文件里，不进日志、不随会话导出、不经面板的接口返回，也不在本人不知情时用它提交登录。
 - **日志和报错里不能出现成绩、学号、token 和通知渠道的密钥**。公开仓库的 Actions 日志谁都能看。
+- **同一时刻只在一个地方运行**。学校只让一个账号在一处登录，两边一起选课还会选重。不能确定服务器上的停了，电脑上就不开始。
 - **不给学校的服务器添麻烦**。不要缩短查分和看名额的最小间隔，出错时要拉长间隔。
 - **测试和截图里的数据必须是虚构的**。
 

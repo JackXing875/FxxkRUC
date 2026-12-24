@@ -490,13 +490,15 @@ class Server:
         if isinstance(reason, deploy.Taken):
             link = "taken"
         before = self.link
+        if place.phase == "left":
+            if isinstance(reason, LoginRefused) and before != "refused":
+                self.forget()  # 钥匙是最后删的，它没有了就是都删掉了
+            else:
+                self.link, self.problem = link, str(reason)
+            return SELDOM_SECONDS
         if link == "refused" and before in {"gone", "taken"}:  # 早就知道是怎么回事了
             return SELDOM_SECONDS
         self.link, self.problem = link, str(reason)
-        if place.phase == "left":
-            if isinstance(reason, LoginRefused):  # 钥匙是最后删的，它没有了就是都删掉了
-                self.forget()
-            return SELDOM_SECONDS
         if place.phase == "leaving" and link == "gone":  # 那边不可能还在运行，用留的底接着来
             self.give_up()
             return 0

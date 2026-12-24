@@ -25,9 +25,13 @@ from ruc_score.remote.ssh import Address, Connection, Done, Key, LoginRefused, c
 USER = "ruc-score"
 """在服务器上专门运行它的用户。"""
 BASE = ".local/share/ruc-score"
-MIRROR = "https://registry.npmmirror.com/-/binary/python-build-standalone/20261215"
-ORIGINAL = "https://github.com/astral-sh/python-build-standalone/releases/download/20261215"
 PYTHON = "cpython-3.13.18+20261215-{}-unknown-linux-gnu-install_only_stripped"
+SOURCES = (
+    "https://registry.npmmirror.com/-/binary/python-build-standalone/20261215",
+    "https://mirror.nju.edu.cn/github-release/astral-sh/python-build-standalone/20261215",
+    "https://github.com/astral-sh/python-build-standalone/releases/download/20261215",
+)
+"""挨个试，内容都要和下面的校验值对上，所以从哪里下载都一样。"""
 CHECKSUMS = {
     "x86_64": "ff74eb4cbfedf13968cb04545b4626bbcd1c05bf976f7dbaa625cb5143ef44b7",
     "aarch64": "6ba18019c976442543df14609e3c8d32943a85dff417900cea3fc9290a61748d",
@@ -106,10 +110,10 @@ def make_user(connection: Connection, machine: Machine, key: Key, host: Key) -> 
 def install(connection: Connection, machine: Machine, report: Report) -> None:
     """装好这个版本，还不启动。装过的就不用再装。"""
     python = PYTHON.format(machine.arch)
-    sources = [f"{place}/{python}.tar.gz" for place in (MIRROR, ORIGINAL)]
+    sources = [f"{place}/{python}.tar.gz" for place in SOURCES]
     checksum = CHECKSUMS[machine.arch]
     fetch = _script(
-        connection, "python.sh", python, checksum, *sources, timeout=900, on_line=report
+        connection, "python.sh", python, checksum, *sources, timeout=1800, on_line=report
     )
     _insist(fetch, "没能装上 Python")
     build, archive = package()

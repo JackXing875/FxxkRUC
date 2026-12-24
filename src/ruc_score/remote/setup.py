@@ -12,28 +12,34 @@ import tarfile
 import venv
 from pathlib import Path
 
+if sys.platform != "win32":
+    import fcntl
+
 INDEXES = (
     "https://mirrors.aliyun.com/pypi/simple/",
     "https://mirrors.cloud.tencent.com/pypi/simple/",
     "https://pypi.tuna.tsinghua.edu.cn/simple/",
     "https://pypi.org/simple/",
 )
-"""挨个试。每个组件的内容都要和清单里的校验值对上，所以从哪里下载都一样。"""
+"""挨个试两轮。每个组件的内容都要和清单里的校验值对上，所以从哪里下载都一样。"""
 
 
 def main(name: str) -> None:
     os.umask(0o077)
     place = Path.home() / ".local/share/ruc-score" / name
-    if (place / "ready").exists():
-        return
-    print("正在安装组件", flush=True)
-    shutil.rmtree(place, ignore_errors=True)
-    venv.create(place, symlinks=True)
-    packages = next(place.glob("lib/python*/site-packages"))
-    with tarfile.open(fileobj=sys.stdin.buffer, mode="r|gz") as archive:
-        archive.extractall(packages, filter="data")
-    install(place, packages / "ruc_score/remote/requirements.txt")
-    (place / "ready").touch()
+    with place.with_name("installing").open("w") as file:
+        if sys.platform != "win32":  # 断线以后又来一次的时候，上一次的可能还没有装完
+            fcntl.flock(file, fcntl.LOCK_EX)
+        if (place / "ready").exists():
+            return
+        print("正在安装组件", flush=True)
+        shutil.rmtree(place, ignore_errors=True)
+        venv.create(place, symlinks=True)
+        packages = next(place.glob("lib/python*/site-packages"))
+        with tarfile.open(fileobj=sys.stdin.buffer, mode="r|gz") as archive:
+            archive.extractall(packages, filter="data")
+        install(place, packages / "ruc_score/remote/requirements.txt")
+        (place / "ready").touch()
 
 
 def install(place: Path, wanted: Path) -> None:
@@ -48,7 +54,7 @@ def install(place: Path, wanted: Path) -> None:
         *("--timeout", "15", "--retries", "1", "--requirement", str(wanted)),
     ]
     problem = ""
-    for index in INDEXES:
+    for index in INDEXES * 2:
         with subprocess.Popen(  # noqa: S603
             [*command, "--index-url", index],
             env={**env, "PIP_CONFIG_FILE": os.devnull},
@@ -66,7 +72,7 @@ def install(place: Path, wanted: Path) -> None:
                     problem = line.removeprefix("ERROR: ").strip()
         if pip.returncode == 0:
             return
-    sys.exit(f"组件没能装上：{problem or '下载不了'}")
+    sys.exit(f"组件下载不下来。服务器的网络可能不太好，过一会儿再试（{problem}）")
 
 
 if __name__ == "__main__":

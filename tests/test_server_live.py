@@ -1,0 +1,226 @@
+"""在真的 Linux 服务器上从头走到尾：安装、搬过去、更新失败退回来、搬回来、删干净。
+
+平时跳过。需要一台可以随便折腾的服务器，用 root 登录，或者用有免密 sudo 的用户::
+
+    export RUC_SCORE_TEST_SERVER=root@192.0.2.1:22
+    export RUC_SCORE_TEST_KEY=私钥文件  # 或者 RUC_SCORE_TEST_PASSWORD=密码
+    pytest tests/test_server_live.py
+
+CI 里用的是运行测试的那台虚拟机自己。
+
+假的教务系统开在运行测试的电脑上，服务器经过 SSH 的端口转发连到它。
+"""
+
+from __future__ import annotations
+
+import contextlib
+import io
+import os
+import tarfile
+import time
+from collections.abc import Callable, Iterator
+from pathlib import Path
+from typing import Any
+
+import asyncssh
+import pytest
+
+from conftest import sign_in
+from fake_center import section
+from fake_ruc import FakeRuc, course, summary
+from ruc_score.config import Config
+from ruc_score.login import LoginService
+from ruc_score.monitor import Monitor
+from ruc_score.remote import deploy, ssh
+from ruc_score.remote.ssh import Address, Connection, Key
+from ruc_score.web.app import create_app
+from ruc_score.web.panel import Panel
+
+SERVER = os.environ.get("RUC_SCORE_TEST_SERVER", "")
+PASSWORD = os.environ.get("RUC_SCORE_TEST_PASSWORD", "")
+KEY_FILE = os.environ.get("RUC_SCORE_TEST_KEY", "")
+HEADERS = {"X-RUC-Score": "1"}
+HOME = "~ruc-score"
+
+pytestmark = pytest.mark.skipif(not SERVER, reason="没有指定测试用的服务器")
+
+
+class Admin:
+    """以管理员的身份，看看服务器上是什么样的。"""
+
+    def __init__(self, connection: Connection) -> None:
+        self.connection = connection
+        self._sudo = () if connection.address.user == "root" else ("sudo", "-n")
+
+    def sh(self, script: str) -> str:
+        done = self.connection.run(*self._sudo, "sh", "-eu", data=script.encode())
+        assert done.ok, done.reason
+        return done.output.strip()
+
+    def lend(self, port: int) -> None:
+        """让服务器访问自己的这个端口，就等于访问这台电脑上的。"""
+        raw = self.connection._raw
+        with contextlib.suppress(asyncssh.ChannelListenError):  # 服务器就是这台电脑
+            job = raw.forward_remote_port("127.0.0.1", port, "127.0.0.1", port)
+            ssh._wait(job, 10, self.connection.address)
+
+
+@pytest.fixture
+def admin(ruc: FakeRuc) -> Iterator[Admin]:
+    address = Address.parse(SERVER, "22", "root")
+    key = Key.private(Path(KEY_FILE).read_text(encoding="utf-8")) if KEY_FILE else None
+    connection = ssh.connect(address, ssh.host_key(address), password=PASSWORD, key=key)
+    admin = Admin(connection)
+    if admin.sh("id ruc-score 2>/dev/null || true"):
+        pytest.fail("这台服务器上装过 RUC-Score，不能拿来测试")
+    port = int(ruc.base.rsplit(":", 1)[1])
+    admin.lend(port)
+    # 服务器上的程序只认得假的教务系统
+    lines = f"RUC_SCORE_CAS_URL={ruc.cas_url}\\nRUC_SCORE_JW_URL={ruc.base}\\n"
+    mark = "/etc/environment.d/99-ruc-score-test.conf"
+    admin.sh(f"mkdir -p /etc/environment.d; printf '{lines}' | tee -a /etc/environment >{mark}")
+    yield admin
+    admin.sh(f"rm {mark}; sed -i '/:{port}/d' /etc/environment")
+    admin.sh("loginctl terminate-user ruc-score || true; loginctl disable-linger ruc-score || true")
+    admin.sh(
+        "sleep 1; pkill -KILL -u ruc-score || true; sleep 1; userdel --remove ruc-score || true"
+    )
+    connection.close()
+
+
+class Computer:
+    """装了 RUC-Score 的电脑，像页面那样操作它。"""
+
+    def __init__(self, config: Config) -> None:
+        self.config = config
+        self.turn_on()
+
+    def turn_on(self) -> None:
+        self.panel = Panel(Monitor(self.config, attended=True))
+        self._client = create_app(self.panel).test_client()
+        self.panel.start()
+
+    def turn_off(self) -> None:
+        self.panel.stop()
+
+    def ask(self, path: str) -> Any:
+        return self._client.get(f"/api/{path}").json
+
+    def do(self, path: str, body: dict[str, Any] | None = None, method: str = "POST") -> Any:
+        url = f"/api/{path}"
+        return self._client.open(url, method=method, headers=HEADERS, json=body or {}).json
+
+    def where(self) -> str:
+        """现在在哪里运行，连得上连不上。装的时候出了错就直接报出来。"""
+        state = self.ask("state")
+        assert not (state["setup"] or {}).get("error"), state["setup"]
+        return "{phase} {link}".format(**{"phase": "here", "link": "", **(state["server"] or {})})
+
+
+def until(condition: Callable[[], Any], timeout: float) -> None:
+    deadline = time.monotonic() + timeout
+    while not condition():
+        assert time.monotonic() < deadline, "等得太久了"
+        time.sleep(0.3)
+
+
+def test_from_start_to_end(
+    admin: Admin, ruc: FakeRuc, config: Config, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    ruc.rows = [course("数据结构", "92", jd=4.0), course("操作系统"), summary()]
+    ruc.center.rows["12"] = [section("史学概论"), section("目录学")]
+    sign_in(ruc, LoginService(config, config.store()))
+    computer = Computer(config)
+    try:
+        for name in ("史学概论", "目录学"):
+            place = {"round": "R1", "category": "12///", "section": f"K-{name}"}
+            assert computer.do("picks", place) == {"questions": []}
+        computer.do("picks", {"interval": 15}, "PUT")
+
+        # 装好，搬过去
+        address = admin.connection.address
+        form = {"address": address.host, "port": str(address.port), "user": address.user}
+        form["fingerprint"] = computer.do("server/look", form)["fingerprint"]
+        form |= {"password": PASSWORD, "key": Path(KEY_FILE).read_text("utf-8") if KEY_FILE else ""}
+        assert computer.do("server", form) == {"ok": True}
+        until(lambda: computer.where() == "there ok", 300)
+        session = config.store().load().session
+        assert session and session.token == "", "登录跟着走了，这边不留"
+        assert admin.sh(f"stat -c %a {HOME}/.local/share/ruc-score/data") == "700"
+
+        # 电脑关了，它自己也会选课
+        computer.turn_off()
+        ruc.center.free("史学概论")
+        ruc.rows[1] = course("操作系统", "88", jd=3.7)
+        until(lambda: ruc.center.submitted == ["史学概论"], 60)
+        computer.turn_on()
+        until(lambda: computer.where() == "there ok", 60)
+        computer.do("check")
+        until(lambda: _score(computer, "操作系统") == "88", 30)
+
+        # 更新到一个起不来的版本，会换回原来的
+        with monkeypatch.context() as patch:
+            broken = _broken_package()
+            patch.setattr(deploy, "package", lambda: broken)
+            assert computer.panel.server
+            computer.panel.server.link = "connecting"
+            computer.do("server/retry")
+            until(lambda: computer.where() == "there older", 200)
+            assert (
+                "没能更新：新版本没能启动，已经换回原来的"
+                in computer.ask("state")["server"]["problem"]
+            )
+        computer.do("server/retry")
+        until(lambda: computer.where() == "there ok", 60)
+        assert _score(computer, "操作系统") == "88"
+
+        # 搬回来，那边什么也不留
+        computer.do("server/back")
+        until(lambda: computer.where().startswith("here"), 90)
+        session = config.store().load().session
+        assert session and session.token
+        assert _score(computer, "操作系统") == "88"
+        picks = computer.ask("state")["picks"]
+        assert picks["interval"] == 15
+        assert {one["name"]: one["status"] for one in picks["targets"]} == {
+            "史学概论": "selected",
+            "目录学": "waiting",
+        }
+        assert admin.sh(f"ls -A {HOME}/.local/share {HOME}/.config/systemd/user") == (
+            _expand(admin, f"{HOME}/.config/systemd/user:\n\n{HOME}/.local/share:")
+        )
+        assert admin.sh(f"cat {HOME}/.ssh/authorized_keys") == ""
+        assert admin.sh("pgrep -u ruc-score -f ruc_score || true") == ""
+    finally:
+        computer.turn_off()
+
+
+def _score(computer: Computer, name: str) -> str:
+    courses = computer.ask("state")["grades"]["courses"]
+    return next(str(one["score"]) for one in courses if one["name"] == name)
+
+
+def _expand(admin: Admin, text: str) -> str:
+    return text.replace(HOME, admin.sh(f"echo {HOME}"))
+
+
+def _broken_package() -> tuple[str, bytes]:
+    """和现在的一样，只是启动不了。"""
+    _, archive = deploy.package()
+    packed = io.BytesIO()
+    with (
+        tarfile.open(fileobj=io.BytesIO(archive)) as before,
+        tarfile.open(fileobj=packed, mode="w:gz") as after,
+    ):
+        for entry in before:
+            file = before.extractfile(entry)
+            assert file
+            content = file.read()
+            if entry.name.endswith("/agent.py"):
+                content = content.replace(b"START_SECONDS = 60", b"START_SECONDS = 15")
+                content = content.replace(
+                    b"def serve() -> None:", b"def serve() -> None:\n    sys.exit(1)"
+                )
+                entry.size = len(content)
+            after.addfile(entry, io.BytesIO(content))
+    return f"{ssh.KEY_NAME}-broken", packed.getvalue()

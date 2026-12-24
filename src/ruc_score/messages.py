@@ -76,7 +76,7 @@ def login_expiring(until: float, how: str) -> Compose:
         "教务系统的登录快到期了",
         [
             f"自动登录 {at.month}月{at.day}日 {at:%H:%M} 到期，"
-            "之后电脑睡眠或关机久了，就要重新登录。",
+            "之后程序停得久了，比如睡眠、关机，就要重新登录。",
             how,
         ],
     )

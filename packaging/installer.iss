@@ -140,9 +140,31 @@ begin
   end;
 end;
 
+function Data: String;
+begin
+  Result := GetEnv('RUC_SCORE_HOME');
+  if Result = '' then
+    Result := ExpandConstant('{%USERPROFILE}\.ruc-score');
+end;
+
+{ 查分和选课是不是放在服务器上了。left 是已经搬回来了，只是那边还没有删干净 }
+function OnServer: Boolean;
+var
+  Text: AnsiString;
+begin
+  Result := LoadStringFromFile(Data + '\server.json', Text) and (Pos('"phase": "left"', Text) = 0);
+end;
+
+function InitializeUninstall: Boolean;
+begin
+  Result := UninstallSilent or not OnServer
+    or (MsgBox('查分和选课现在在你的服务器上运行，卸载以后不会停。' #13#10#13#10 '想让它停下来，请选「否」，打开 {#Name}，在「设置」里点「搬回这台电脑」，然后再来卸载。' #13#10#13#10 '现在就卸载，让服务器上的接着运行吗？',
+      mbConfirmation, MB_YESNO or MB_DEFBUTTON2) = IDYES);
+end;
+
 procedure CurUninstallStepChanged(CurUninstallStep: TUninstallStep);
 var
-  Command, Data: String;
+  Command, Warning: String;
 begin
   if (CurUninstallStep = usUninstall) and not Stopped then
   begin
@@ -158,10 +180,11 @@ begin
       RegDeleteValue(HKCU, '{#RunKey}', '{#Name}');
       RegDeleteValue(HKCU, '{#ApprovedKey}', '{#Name}');
     end;
-    Data := ExpandConstant('{%USERPROFILE}\.ruc-score');
+    Warning := '它们在 ' + Data + '，删掉就找不回来了。以后还想用的话，请选「否」。';
+    if OnServer then
+      Warning := Warning + #13#10#13#10 '登录服务器用的钥匙也在里面。删掉以后，就不能再从这台电脑让服务器上的停下来。';
     if not UninstallSilent and (GetEnv('RUC_SCORE_HOME') = '') and DirExists(Data)
-      and (MsgBox('成绩记录、登录状态和设置要一起删掉吗？' #13#10#13#10 '它们在 ' + Data + '，删掉就找不回来了。以后还想用的话，请选「否」。',
-        mbConfirmation, MB_YESNO or MB_DEFBUTTON2) = IDYES) then
+      and (MsgBox('成绩记录、登录状态和设置要一起删掉吗？' #13#10#13#10 + Warning, mbConfirmation, MB_YESNO or MB_DEFBUTTON2) = IDYES) then
       DelTree(Data, True, True, True);
   end;
 end;

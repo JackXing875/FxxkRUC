@@ -67,7 +67,8 @@ def licenses() -> str:
     entries.append(("Poppins", fonts.read_text(encoding="utf-8")))
     for name in sorted(bundled(), key=str.lower):
         found = metadata.distribution(name)
-        entries.append((f"{found.name} {found.version}", license_of(found)))
+        source = f"源代码：https://pypi.org/project/{found.name}/{found.version}/"
+        entries.append((f"{found.name} {found.version}", f"{source}\n\n{license_of(found)}"))
     rule = "=" * 72
     return "\n\n".join(f"{rule}\n{name}\n{rule}\n\n{text.strip()}" for name, text in entries) + "\n"
 
