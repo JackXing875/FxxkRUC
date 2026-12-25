@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import hashlib
 import re
+import shutil
 from collections.abc import Callable
 from pathlib import Path
 
@@ -22,12 +23,14 @@ SETUP = "RUC-Score-Setup.exe"
 CHECKSUM = f"{SETUP}.sha256"
 """安装程序的 SHA-256，发布时和它放在一起，见 .github/workflows/release.yml。"""
 PIECE = 128 * 1024
+ROOM = 100 * 1024 * 1024
+"""硬盘上至少要空着这么多：安装程序 20 MB，装的时候还要放一份 44 MB 的新文件。"""
 
 UNREACHABLE = "连不上 GitHub，过一会儿再试"
 
 
 class Unfit(NetworkError):
-    """下载下来的不是发布的那一份。"""
+    """马上再下一遍也没有用：下载下来的不是发布的那一份，或者硬盘放不下。"""
 
 
 def newer_version() -> str:
@@ -79,6 +82,8 @@ def download(
     done, part = folder / f"RUC-Score-Setup-{version}.exe", folder / f"{version}.part"
     if done.exists() and actual_sum(done) == expected:
         return done
+    if shutil.disk_usage(folder).free < ROOM:  # 占光了最后一点空间，成绩和登录也会存不下
+        raise Unfit("硬盘快满了，存不下安装程序")
     try:
         _fetch(_address(version, SETUP), part, report)
     except requests.RequestException:

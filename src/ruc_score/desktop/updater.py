@@ -19,7 +19,7 @@ from typing import Literal
 
 from ruc_score import update
 from ruc_score.errors import ConfigError, NetworkError
-from ruc_score.monitor import nap
+from ruc_score.monitor import patrol
 from ruc_score.storage import delete, write_private
 
 FIRST_SECONDS = 60
@@ -57,7 +57,6 @@ class Updater:
         """准备到了下一步，或者出了问题。下载了多少不算。"""
         self._setup, self._checksum = Path(), ""
         """下载好的安装程序，和它应该是多少的校验值。准备好了才有。"""
-        self._due = 0.0
         self._failures = 0
         self._wake = Event()
         self._stopping = Event()
@@ -81,12 +80,7 @@ class Updater:
 
     def run(self) -> None:
         """每天看一次，直到 :meth:`stop`。"""
-        self._due = time.time() + FIRST_SECONDS
-        while not self._stopping.is_set():
-            nap(lambda: self._due, self._wake, time.time)
-            self._wake.clear()
-            if not self._stopping.is_set():
-                self._due = time.time() + self.look()
+        patrol(self.look, self._wake, self._stopping, time.time, FIRST_SECONDS)
 
     def hurry(self, version: str) -> None:
         """看到了这个新版本，不用等到明天，现在就下载。"""
@@ -111,8 +105,9 @@ class Updater:
             problem, again = str(exc), EVERY_SECONDS
         except NetworkError as exc:
             problem = str(exc)
-        except OSError as exc:
-            problem = f"存不下安装程序（{exc.strerror}）"
+        except OSError as exc:  # 例如刚下完就被杀毒软件拿走了，马上再下也是一样
+            problem = f"安装程序存不下来，或者被杀毒软件拦下了（{exc.strerror}）"
+            again = EVERY_SECONDS
         if not problem:
             self._failures = 0
             return EVERY_SECONDS
@@ -163,8 +158,11 @@ class Updater:
         found = self.progress
         if found.phase != "ready":
             raise ConfigError("正在更新" if found.phase == "installing" else "新版本还没有准备好")
-        # 可能下载好以后隔了几天才点
-        if not self._setup.is_file() or update.actual_sum(self._setup) != self._checksum:
+        try:  # 可能下载好以后隔了几天才点
+            intact = update.actual_sum(self._setup) == self._checksum
+        except OSError:  # 不见了，或者被杀毒软件拦下了
+            intact = False
+        if not intact:
             self._become(Progress(found.version, "downloading"))
             self._wake.set()
             raise ConfigError("下载好的安装程序不见了，或者被改动过，正在重新下载")

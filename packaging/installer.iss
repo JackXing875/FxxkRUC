@@ -100,14 +100,15 @@ begin
   end;
 end;
 
-{ 请正在运行的程序退出。它可能没在运行，也可能用的是别的数据目录，所以最后看文件能不能改写 }
+{ 请正在运行的程序退出。它用的可能是别的数据目录，所以最后看文件能不能改写 }
 function Stopped: Boolean;
 var
   Path: String;
   Code, Tries: Integer;
 begin
   Path := ExpandConstant('{app}\{#Name}.exe');
-  Result := not FileExists(Path);
+  { 能改写就是没在运行，不用去叫它。上次没装完的话，它也打不开 }
+  Result := not FileExists(Path) or Writable(Path);
   if Result then
     Exit;
   Exec(Path, 'web --stop', '', SW_HIDE, ewWaitUntilTerminated, Code);
@@ -136,12 +137,36 @@ begin
   end;
 end;
 
-{ 旧版本先挪到一边，装好了再删，中途出了问题还能放回去 }
+{ 复制过去。杀毒软件可能在扫描，等一会儿再试 }
+function Copied(Source, Target: String): Boolean;
+var
+  Tries: Integer;
+begin
+  while not Result and (Tries < 25) do
+  begin
+    Result := CopyFile(Source, Target, False);
+    if not Result then
+      Sleep(200);
+    Tries := Tries + 1;
+  end;
+end;
+
+{ 旧版本先挪到一边，装好了再删，中途出了问题还能放回去。
+  两样 .old 都在，就是上次装到一半断了电：它们是完整的，现在的多半不是，不能拿现在的去换。
+  所以挪的时候程序在前、文件夹在后，删的时候也是程序在前 }
 function KeepOld: Boolean;
 begin
-  Result := CopyFile(Home + '{#Name}.exe', Home + '{#Name}.exe.old', False)
-    and Moved(Home + '_internal', Home + '_internal.old');
-  Kept := Result;
+  Kept := FileExists(Home + '{#Name}.exe.old') and DirExists(Home + '_internal.old');
+  if not Kept then
+  begin
+    DelTree(Home + '_internal.old', True, True, True);
+    Kept := not DirExists(Home + '_internal.old')  { 没删干净的话，下次会被当成完整的 }
+      and Copied(Home + '{#Name}.exe', Home + '{#Name}.exe.old')
+      and Moved(Home + '_internal', Home + '_internal.old');
+    if not Kept then
+      DeleteFile(Home + '{#Name}.exe.old');
+  end;
+  Result := Kept;
 end;
 
 function PrepareToInstall(var NeedsRestart: Boolean): String;
@@ -160,7 +185,8 @@ begin
   if (CurStep = ssPostInstall) and Kept then
   begin
     Done := True;
-    DelTree(Home + '_internal.old', True, True, True);
+    if DeleteFile(Home + '{#Name}.exe.old') then
+      DelTree(Home + '_internal.old', True, True, True);
   end;
 end;
 
@@ -168,12 +194,9 @@ procedure DeinitializeSetup;
 var
   Code: Integer;
 begin
-  if Kept and not Done then
-  begin
-    Moved(Home + '_internal.old', Home + '_internal');
-    CopyFile(Home + '{#Name}.exe.old', Home + '{#Name}.exe', False);
-  end;
-  if Home <> '' then
+  if Kept and not Done
+    and Copied(Home + '{#Name}.exe.old', Home + '{#Name}.exe')
+    and Moved(Home + '_internal.old', Home + '_internal') then
     DeleteFile(Home + '{#Name}.exe.old');
   { 在程序里点的「更新」。不管装没装上，都要重新打开，不能就这么停了 }
   if (Home <> '') and (ExpandConstant('{param:update|no}') = 'yes') then

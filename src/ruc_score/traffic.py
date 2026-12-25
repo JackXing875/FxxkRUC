@@ -16,7 +16,7 @@ from ruc_score import messages
 from ruc_score.client import campus
 from ruc_score.client.campus import GB, Usage, size
 from ruc_score.errors import NetworkError
-from ruc_score.monitor import nap
+from ruc_score.monitor import patrol
 from ruc_score.notify import Compose
 from ruc_score.storage import delete, write_private
 
@@ -51,16 +51,15 @@ class Meter:
         self._tell = tell
         self._changed = changed
         self._clock = clock
-        self._due = 0.0
+        self._told: float | None = None
+        """提醒过的是算到什么时候的流量。文件里也记着，但是文件可能写不进去。"""
         self._failures = 0
         self._wake = Event()
         self._stopping = Event()
 
     def run(self) -> None:
-        while not self._stopping.is_set():
-            self._due = self._clock() + self.look()
-            nap(lambda: self._due, self._wake, self._clock)
-            self._wake.clear()
+        """一直看着，直到 :meth:`stop`。"""
+        patrol(self.look, self._wake, self._stopping, self._clock)
 
     def hurry(self) -> None:
         """设置改过了，马上看一次。"""
@@ -94,18 +93,24 @@ class Meter:
     def _weigh(self, usage: Usage, limit: float) -> float:
         """不多了就提醒。返回过多久再来看。"""
         if usage.left >= limit * GB:
+            self._told = None
             delete(self._path)
-        elif self._reminded() != usage.renews_at and self._tell(messages.traffic_low(usage, limit)):
+        elif not self._reminded(usage.renews_at):
+            if not self._tell(messages.traffic_low(usage, limit)):
+                return RETRY_SECONDS[-1]
             log.info("提醒过校园网流量不多了")
+            self._told = usage.renews_at
             write_private(self._path, str(usage.renews_at).encode())
         return NEAR_SECONDS if usage.left < 2 * limit * GB else EVERY_SECONDS
 
-    def _reminded(self) -> float | None:
-        """提醒过的是算到什么时候的流量，没有提醒过就是 ``None``。"""
-        try:
-            return float(self._path.read_text(encoding="utf-8"))
-        except (FileNotFoundError, ValueError):
-            return None
+    def _reminded(self, renews_at: float) -> bool:
+        """算到 ``renews_at`` 的流量，是不是已经提醒过了。"""
+        if self._told is None:
+            try:
+                self._told = float(self._path.read_text(encoding="utf-8"))
+            except (FileNotFoundError, ValueError):
+                return False
+        return self._told == renews_at
 
     @property
     def left(self) -> str:

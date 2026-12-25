@@ -201,11 +201,27 @@ def test_tries_again_when_it_could_not_be_sent(
     portal.has(3)
     told.broken = True
     meter = start()
-    meter.look()
+    assert meter.look() == RETRY_SECONDS[-1], "发不出去，就别一直发"
     told.broken = False
     meter.look()
     meter.look()
     assert len(told) == 1
+
+
+def test_reminds_once_even_if_it_cannot_be_written_down(
+    portal: Portal, start: Callable[[], Meter], told: Reminders, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    def full(*_: object) -> None:
+        raise OSError(28, "磁盘空间不足")
+
+    monkeypatch.setattr("ruc_score.traffic.write_private", full)
+    portal.has(3)
+    meter = start()
+    with pytest.raises(OSError, match="磁盘空间不足"):
+        meter.look()
+    portal.has(2)
+    meter.look()
+    assert (meter.left, len(told)) == ("2.0 GB", 1)
 
 
 def test_limit_can_be_changed(

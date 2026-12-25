@@ -217,12 +217,24 @@ def test_does_not_waste_traffic_on_an_altered_setup(github: GitHub, updater: Upd
 def test_no_room_for_the_setup(
     github: GitHub, updater: Updater, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    def full(*_: object) -> None:
-        raise OSError(28, "磁盘空间不足")
+    monkeypatch.setattr(update, "ROOM", 2**62)
+    assert updater.look() == EVERY_SECONDS
+    assert updater.progress.problem == "硬盘快满了，存不下安装程序"
+    assert github.asked == [], "最后一点空间要留给成绩和登录"
 
-    monkeypatch.setattr(update, "_fetch", full)
-    updater.look()
-    assert updater.progress.problem == "存不下安装程序（磁盘空间不足）"
+
+def test_setup_taken_away_by_the_antivirus(
+    github: GitHub, updater: Updater, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """没有签名的程序容易被误报。刚下完就被拿走了的话，今天不再下第二遍。"""
+
+    def taken(path: Path) -> str:
+        path.unlink()
+        raise OSError(22, "Invalid argument")
+
+    monkeypatch.setattr(update, "actual_sum", taken)
+    assert updater.look() == EVERY_SECONDS
+    assert "被杀毒软件拦下了" in updater.progress.problem
 
 
 def test_runs_in_the_background(
@@ -321,11 +333,24 @@ def test_setup_that_cannot_run(
     assert Updater(folder).attempted() == ""
 
 
-def test_altered_after_the_download(github: GitHub, updater: Updater, folder: Path) -> None:
+@pytest.mark.parametrize("accident", ["改动过", "不见了", "打不开"])
+def test_altered_after_the_download(
+    github: GitHub, updater: Updater, folder: Path, monkeypatch: pytest.MonkeyPatch, accident: str
+) -> None:
+    def locked(_: Path) -> str:
+        raise PermissionError(13, "Permission denied")
+
     updater.look()
-    (folder / "RUC-Score-Setup-99.0.0.exe").write_bytes(b"MZ")
-    with pytest.raises(ConfigError, match="正在重新下载"):
-        updater.install()
+    setup = folder / "RUC-Score-Setup-99.0.0.exe"
+    with monkeypatch.context() as patch:
+        if accident == "打不开":
+            patch.setattr(update, "actual_sum", locked)
+        elif accident == "不见了":
+            setup.unlink()
+        else:
+            setup.write_bytes(b"MZ")
+        with pytest.raises(ConfigError, match="正在重新下载"):
+            updater.install()
     assert updater.progress.phase == "downloading"
     updater.look()
     assert updater.progress.phase == "ready"

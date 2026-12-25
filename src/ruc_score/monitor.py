@@ -51,6 +51,8 @@ ASK_SECONDS = (3, 10)
 KEEN_SECONDS = 10 * 60
 NEW_LINK_SECONDS = 3600
 """发出去的链接失效了，至少隔这么久才发新的，免得反复打扰。"""
+STUMBLE_SECONDS = 5 * 60
+"""后台出了意外，隔这么久再试。"""
 
 Activity = Literal["idle", "checking", "awaiting_login"]
 
@@ -109,6 +111,8 @@ class Monitor:
         self._refusal: LoginFailed | None = None
         """本人在微信里确认了，但是没能登录。"""
         self._invited_at = 0.0
+        self._missed: list[str] = []
+        """登录链接发出去时，没有收到的渠道。"""
         self._checking = False
         self._running = Lock()
         self._stopping = Event()
@@ -156,7 +160,7 @@ class Monitor:
 
     def uninvite(self) -> None:
         """不再等推送出去的那个链接：本人用别的方式登录了，或者主动退出了。"""
-        self.invitation = None
+        self.invitation, self._refusal, self._link_lost = None, None, True
 
     @contextlib.contextmanager
     def borrow(self) -> Iterator[RucClient]:
@@ -398,18 +402,25 @@ class Monitor:
             return False
         if self.attended and not state.session:  # 还没登录过，或者本人主动退出了
             return False
+        ago, patience = now - (state.login_prompted_at or 0), cooldown
         if self._refusal:
-            cooldown = 0
+            patience = 0
         elif self._resident and self._link_lost:
-            cooldown = min(cooldown, NEW_LINK_SECONDS)
-        if state.login_prompted_at and 0 <= now - state.login_prompted_at < cooldown:
-            if not self.invitation:
+            patience = min(cooldown, NEW_LINK_SECONDS)
+        if 0 <= ago < patience:
+            if self.invitation:
+                self._invite_missed(self.invitation)
+            else:
                 log.info("刚推送过登录链接，暂不重复打扰")
             return False
         useful = self._link_is_useful()
         pending = self._new_link() if useful else None
-        if not any(item.ok for item in self._send(self._login_message(pending)).values()):
+        if pending is None and not self._refusal and 0 <= ago < cooldown:
+            return False  # 还是没能生成链接，没有新的可说
+        sent = self._send(self._login_message(pending))
+        if not any(item.ok for item in sent.values()):
             return False
+        self._missed = [key for key, item in sent.items() if not item.ok]
         self._link_lost, self._refusal = useful and pending is None, None
         with self.store.update() as latest:
             if _has_newer_login(latest, state):
@@ -424,6 +435,12 @@ class Monitor:
         log.info("登录链接已推送，等本人确认")
         self.invitation, self._invited_at = pending, now
         return False
+
+    def _invite_missed(self, pending: PendingWeChat) -> None:
+        """把同一个链接补发给上次没收到的渠道：电脑上弹出了通知，不代表手机也收到了。"""
+        if self._missed:
+            sent = self._send(dict.fromkeys(self._missed, self._login_message(pending)))
+            self._missed = [key for key, item in sent.items() if not item.ok]
 
     def _link_is_useful(self) -> bool:
         if isinstance(self._refusal, AccountLimited):
@@ -469,14 +486,15 @@ class Monitor:
 
     def _ask(self, pending: PendingWeChat) -> None:
         try:
-            if pending.poll():
+            if self.attended and not self.store.load().session:  # 发出去以后，本人退出了登录
+                self.uninvite()
+            elif pending.poll():
                 log.info("登录成功")
                 self.uninvite()
                 self._hurry.set()
         except LoginFailed as exc:
             log.warning("推送出去的登录链接不能用了：%s", exc)
             self.uninvite()
-            self._link_lost = True
             if pending.confirmed or isinstance(exc, AccountLimited):
                 self._refusal = exc  # 本人还拿着手机，马上告诉他
                 self._hurry.set()
@@ -619,6 +637,36 @@ def nap(
             break
         latest = now
         hurry.wait(min(at - now, glance()))
+
+
+def patrol(
+    look: Callable[[], float],
+    wake: Event,
+    stopping: Event,
+    clock: Callable[[], float],
+    first: float = 0,
+) -> None:
+    """隔一阵子看一次，直到 ``stopping``。``look`` 返回过多久再来，``wake`` 一响就不等了。
+
+    没有人会一直盯着后台程序，所以出了意外也不能停：记下来，过一会儿再看。
+    """
+    due = clock() + first
+
+    def until() -> float:
+        return due
+
+    while True:
+        nap(until, wake, clock)
+        wake.clear()
+        if stopping.is_set():
+            return
+        try:
+            again = look()
+        except Exception as exc:
+            expected = isinstance(exc, RucScoreError)
+            log.error("后台出错，过一会儿再试：%s", exc, exc_info=None if expected else exc)
+            again = STUMBLE_SECONDS
+        due = clock() + again
 
 
 def _make_way(state: State, now: float) -> None:

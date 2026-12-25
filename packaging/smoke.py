@@ -126,6 +126,7 @@ def start(command: str, data: Path) -> dict[str, Any]:
 def update(panel: dict[str, Any], data: Path) -> bool:
     """在正在运行的程序里点「更新」，等它重新打开。返回有没有装上。"""
     url = panel["url"]
+    wait(lambda: ask(url, "GET", "/api/state")["update"], "程序不能自己更新")
     print("  找到新版本", ask(url, "POST", "/api/update")["version"])
 
     def ready() -> bool:
