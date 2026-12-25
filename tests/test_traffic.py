@@ -277,6 +277,7 @@ def test_watches_while_the_panel_runs(portal: Portal, config: Config, inbox: Inb
     config.web.port = 0
     with web.hosting(config) as (_, panel):
         client = create_app(panel).test_client()
+        client.post("/api/auth", headers=HEADERS, json={"token": panel.token})
         until(lambda: panel.meter.usage)
         assert client.get("/api/state").json["traffic"] == {
             "left": "8.0 GB",

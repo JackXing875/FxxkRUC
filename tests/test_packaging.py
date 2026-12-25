@@ -48,7 +48,8 @@ def test_download_links_match_the_installer() -> None:
     installer = read("packaging/installer.iss")
     assert "OutputBaseFilename={#Name}-Setup\n" in installer
     assert f"{autostart.NAME}-Setup.exe" == update.SETUP
-    assert read("README.md").count(f"{update.RELEASES}/download/{update.SETUP}") == 2
+    links = re.findall(r"https://\S+/releases/latest/\S+?(?=[\"\)])", read("README.md"))
+    assert set(links) == {f"{update.RELEASES}/download/{update.SETUP}"}
 
 
 def test_program_can_update_itself() -> None:

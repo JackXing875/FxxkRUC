@@ -86,7 +86,7 @@ export function announcement({ grades, history }) {
 const link = (href, text) =>
   h('a', { href, ...(href.startsWith('#') ? {} : { target: '_blank', rel: 'noreferrer' }) }, text);
 
-const note = (title, detail, action) => h('p', null, h('b', null, title), h('span', null, detail), action);
+const note = (title, detail, action) => h('p', null, h('b', null, title), h('span', null, clauses(detail)), action);
 
 /** 密码登录能用 7 天。到期后教务系统的登录还在，不会马上断，电脑睡一次就断了。 */
 function renewal({ expires_at: expires }, expired, away, actions) {

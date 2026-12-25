@@ -138,7 +138,7 @@ main { flex: 1; width: min(960px, 100% - 60px); margin: 0 auto; padding: 56px 0 
 .asides { display: flex; gap: 24px 40px; }
 .asides > * { flex: 1; padding-left: 18px; border-left: 2px solid var(--line-2); }
 .asides p { color: var(--ink-2); font-size: 14px; }
-.asides span { margin-right: 8px; } /* 留白放在字的后面，链接换到下一行时才对得齐 */
+.asides p > span { margin-right: 8px; } /* 留白放在字的后面，链接换到下一行时才对得齐 */
 .asides a { white-space: nowrap; }
 
 /* ---- 控件 ---- */
