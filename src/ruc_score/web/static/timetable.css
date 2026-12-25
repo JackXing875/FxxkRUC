@@ -94,14 +94,16 @@
 .homework details label { color: var(--ink-2); text-decoration: line-through; }
 
 @media (max-width: 760px) {
-  .view-timetable .page { gap: 10px 24px; padding-bottom: 14px; margin-bottom: 16px; }
-  .table-commands { margin-left: auto; }
-  .week-controls { align-items: start; flex-direction: column; }
-  .week-controls > select { width: 100%; }
-  .week-picker { gap: 4px; }
-  .week-picker select { padding-left: 8px; padding-right: 26px; font-size: 15px; }
-  .week-picker .quiet { font-size: 13px; }
-  .week-picker button:not(.quiet) { width: 34px; }
+  .view-timetable { padding-top: 20px; }
+  .view-timetable .page { display: grid; grid-template-columns: 1fr auto; gap: 4px 12px; padding-bottom: 14px; margin-bottom: 16px; }
+  .view-timetable .page > div:first-child { display: contents; }
+  .view-timetable .page .sub { grid-column: 1 / -1; margin-top: 0; }
+  .table-commands { grid-area: 1 / 2; gap: 12px; }
+  .week-controls { flex-direction: column; }
+  .week-controls > select, .week-picker { width: 100%; }
+  .week-picker select { flex: 1; min-width: 0; padding-left: 8px; padding-right: 26px; text-align: center; }
+  .week-picker .quiet { margin-left: 0; font-size: 13px; }
+  .week-picker button:not(.quiet) { width: 44px; }
   .assignment { padding: 16px; }
   .tasks li { grid-template-columns: auto minmax(0, 1fr) auto; gap: 10px 12px; }
   .tasks li > div:first-of-type { grid-column: 2 / -1; }

@@ -5,6 +5,7 @@ import json
 import mimetypes
 import re
 import socket
+import struct
 import subprocess
 import sys
 import threading
@@ -14,6 +15,7 @@ from dataclasses import replace
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
+from urllib.parse import urljoin
 
 import pytest
 import requests
@@ -73,6 +75,33 @@ def test_page_only_refers_to_files_that_exist(client: FlaskClient) -> None:
     for url in [*urls, *(f"/static/{font}" for font in fonts)]:
         with client.get(url) as file:
             assert file.status_code == 200, url
+
+
+def test_home_screen_assets_before_authentication(panel: Panel) -> None:
+    """安装入口公开且固定，主屏幕图标不随成绩变化，数据仍然要先验证口令。"""
+    panel.token = "test-panel-password"
+    mimetypes.add_type("text/plain", ".webmanifest")
+    client = create_app(panel).test_client()
+    with client.get("/") as page:
+        assert 'rel="manifest" href="/static/manifest.webmanifest"' in page.text
+        assert 'rel="apple-touch-icon"' in page.text
+        assert 'href="/static/apple-touch-icon.png"' in page.text
+    url = "/static/manifest.webmanifest"
+    with client.get(url) as response:
+        assert response.mimetype == "application/manifest+json"
+        manifest = response.json
+    assert manifest["id"] == manifest["start_url"] == manifest["scope"] == "/"
+    assert manifest["display"] == "standalone"
+    icons = {(i.get("purpose", "any"), i["sizes"]): i["src"] for i in manifest["icons"]}
+    for purpose, size in [("any", 192), ("any", 512), ("maskable", 512), ("apple", 180)]:
+        src = "apple-touch-icon.png" if purpose == "apple" else icons[purpose, f"{size}x{size}"]
+        with client.get(urljoin(url, src)) as png:
+            assert png.mimetype == "image/png"
+            assert png.data.startswith(b"\x89PNG\r\n\x1a\n")
+            assert struct.unpack(">II", png.data[16:24]) == (size, size)
+            if purpose in {"apple", "maskable"}:
+                assert png.data[25] == 2  # RGB，系统会裁掉圆角
+    assert client.get("/api/state").status_code == 401
 
 
 def test_scripts_only_import_names_that_exist() -> None:

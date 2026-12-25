@@ -90,9 +90,9 @@ HINTED = {
 }
 
 
-def draw(size: int, *, news: bool = False) -> Image.Image:
+def draw(size: int, *, news: bool = False, full_bleed: bool = False) -> Image.Image:
     """画成 ``size`` 像素见方的图。先放大画，再缩小，边缘就是平滑的。"""
-    shape = HINTED.get(size, FULL)
+    shape = FULL if full_bleed else HINTED.get(size, FULL)
     zoom = 16 if size < 64 else 6
     side = size * zoom
     unit = side / shape.size
@@ -105,9 +105,19 @@ def draw(size: int, *, news: bool = False) -> Image.Image:
             [(0, y), (side, y)],
             fill=tuple(round(a + (b - a) * ratio) for a, b in zip(TOP, BOTTOM, strict=True)),
         )
-    _stroke(pen, shape.tick, shape.tick_width, unit)
+
+    # 主屏幕图标由系统裁圆角。笔画收进中心直径 80% 的安全区，底色铺满四角。
+    def stroke(points: tuple[Point, ...], width: float) -> None:
+        if full_bleed:
+            points = tuple((32 + (x - 32) * 0.88, 32 + (y - 34) * 0.88) for x, y in points)
+            width *= 0.88
+        _stroke(pen, points, width, unit)
+
+    stroke(shape.tick, shape.tick_width)
     for line in shape.lines:
-        _stroke(pen, line, shape.line_width, unit)
+        stroke(line, shape.line_width)
+    if full_bleed:
+        return art.resize((size, size), Image.Resampling.BOX)
 
     mask = Image.new("L", (side, side))
     cut = ImageDraw.Draw(mask)
@@ -205,7 +215,16 @@ def ico(images: list[Image.Image]) -> bytes:
     return header + entries + blobs
 
 
+def mobile_icons() -> None:
+    """主屏幕和网页应用清单用的图标。"""
+    for side in (192, 512):
+        draw(side).save(STATIC / f"icon-{side}.png", optimize=True)
+    draw(180, full_bleed=True).save(STATIC / "apple-touch-icon.png", optimize=True)
+    draw(512, full_bleed=True).save(STATIC / "icon-maskable-512.png", optimize=True)
+
+
 def main() -> None:
+    mobile_icons()
     tray = [16, 20, 24, 32, 40, 48]
     desktop = ROOT / "src/ruc_score/desktop"
     (desktop / "app.ico").write_bytes(ico([draw(n) for n in [*tray, 64, 96, 128, 256]]))

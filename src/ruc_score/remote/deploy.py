@@ -196,7 +196,8 @@ def package() -> tuple[str, bytes]:
             if not path.is_file() or path.suffix == ".pyc" or name.startswith("ruc_score/desktop/"):
                 continue
             content = path.read_bytes()
-            if path.suffix != ".woff2":  # 在 Windows 上取出来的源码，换行可能不一样
+            # 只统一文本文件的换行。PNG 的文件头本身就含有 CRLF。
+            if path.suffix not in {".woff2", ".png"}:
                 content = content.replace(b"\r\n", b"\n")
             digest.update(f"{name}\0{len(content)}\0".encode() + content)
             entry = tarfile.TarInfo(name)

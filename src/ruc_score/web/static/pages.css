@@ -92,7 +92,7 @@ polyline.running { stroke: var(--mute); }
 .tools [type='search'] { width: 220px; }
 .tools select { width: 150px; }
 .tools .button { margin-left: auto; }
-.sheet .heads { position: sticky; top: 0; z-index: 1; margin-left: 164px; padding-top: 10px; background: var(--paper); }
+.sheet .heads { position: sticky; top: env(safe-area-inset-top, 0px); z-index: 1; margin-left: 164px; padding-top: 10px; background: var(--paper); }
 .sheet thead { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
 .sheet .group { border-top: 1px solid var(--line); }
 .sheet .group + .group { margin-top: 32px; }
@@ -228,7 +228,7 @@ details > :not(summary) { margin: 0 16px 16px; }
 .checks { display: grid; gap: 8px; }
 .checks label { display: flex; align-items: center; gap: 10px; }
 .save { display: flex; flex-wrap: wrap; align-items: center; gap: 10px 16px; margin-top: 32px; padding: 16px 0; background: var(--paper); border-top: 1px solid var(--line); }
-.dirty .save { position: sticky; bottom: 0; z-index: 1; }
+.dirty .save { position: sticky; bottom: var(--bottom); z-index: 1; }
 .save .hint { margin-left: auto; overflow-wrap: anywhere; }
 .save .discard { display: none; }
 .dirty .save .discard { display: inline-flex; }
@@ -267,6 +267,7 @@ details > :not(summary) { margin: 0 16px 16px; }
 .gate > p { margin: 6px 0 24px; color: var(--ink-2); font-size: 14px; }
 .gate > p span { white-space: nowrap; }
 body:has(.gate) .bar nav { display: none; }
+html:has(.gate) { --bottom: env(safe-area-inset-bottom, 0px); }
 
 /* ---- 平板：左右两栏改成上下 ---- */
 
@@ -285,7 +286,7 @@ body:has(.gate) .bar nav { display: none; }
   .simulator { display: flex; flex-direction: column; align-items: stretch; }
   .simulator aside { display: contents; }
   /* 选等级的时候要一直看得到结果 */
-  .result { position: sticky; top: 0; z-index: 2; order: -1; display: flex; flex-wrap: wrap; align-items: baseline; gap: 0 12px; margin-top: -24px; padding: 14px 0 12px; background: var(--paper); }
+  .result { position: sticky; top: env(safe-area-inset-top, 0px); z-index: 2; order: -1; display: flex; flex-wrap: wrap; align-items: baseline; gap: 0 12px; margin-top: -24px; padding: 14px 0 12px; background: var(--paper); }
   .result strong { font-size: 24px; }
   .result span { display: inline; }
   .result span + span::before { content: '，'; }

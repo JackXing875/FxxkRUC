@@ -123,7 +123,7 @@ function report(before) {
 function draw() {
   document.body.dataset.activity = state.monitor.activity;
   const fresh = unseen(state.history).length;
-  const place = document.querySelector('.bar nav [aria-current]')?.firstChild.data;
+  const place = document.querySelector('.bar nav [aria-current] > span')?.textContent;
   document.title = [fresh && `(${fresh})`, place && `${place} -`, 'RUC-Score'].filter(Boolean).join(' ');
   unread.textContent = fresh;
   unread.hidden = !fresh;

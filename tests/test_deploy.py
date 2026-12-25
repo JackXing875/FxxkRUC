@@ -335,6 +335,9 @@ def test_package() -> None:
         names = packed.getnames()
         setup = packed.extractfile("ruc_score/remote/sh/remove.sh")
         assert setup and b"\r" not in setup.read()
+        icon = "ruc_score/web/static/apple-touch-icon.png"
+        image = packed.extractfile(icon)
+        assert image and image.read() == (ROOT / "src" / icon).read_bytes()
     for needed in ("remote/agent.py", "remote/requirements.txt", "web/static/index.html"):
         assert f"ruc_score/{needed}" in names
     assert not [name for name in names if name.endswith(".pyc") or "/desktop/" in name]

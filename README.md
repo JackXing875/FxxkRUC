@@ -45,7 +45,8 @@
 
 <p align="center">
   <img src="docs/images/mail.png" height="400" alt="邮件通知：两门课的成绩，总绩点和专业排名的变化">
-  <img src="docs/images/phone.png" height="400" alt="在手机上打开的面板">
+  <img src="docs/images/phone.png" height="400" alt="手机总览上的新成绩、下次作业和绩点">
+  <img src="docs/images/phone-timetable.png" height="400" alt="深色模式下的手机课表和底部导航">
 </p>
 
 <p align="center">
@@ -104,6 +105,14 @@ ruc-score autostart
 ```
 
 不想用了就运行 `ruc-score autostart --off`。
+
+### 在 iPhone 上使用
+
+手机竖屏浏览时，六个页面的入口都在底部。点「课表」看本周的课，点右上角的「作业」查看截止时间。想先预览，可以在电脑上运行 `ruc-score web --demo`，把浏览器窗口缩窄。
+
+如果已经有手机能访问、证书受信任且启用了访问口令的 HTTPS 面板，用 Safari 打开面板首页，点「共享」→「添加到主屏幕」。如果有「作为网页 App 打开」，把它打开，再点「添加」。[查看 Apple 的操作说明](https://support.apple.com/zh-cn/guide/iphone/iphea86e5236/ios)
+
+默认面板只供本机访问。桌面版的「放到自己的服务器上」也只通过电脑连接服务器，不会生成手机网址。请勿将面板的 HTTP 端口直接暴露到公网。主屏幕图标需要联网访问面板，作业提醒仍由运行中的 RUC-Score 通过[已配置的通知渠道](#通知渠道)发送。
 
 ### 电脑不能一直开着
 
