@@ -73,6 +73,10 @@ class EnrollError(RucScoreError):
     """这样选不了课，例如这一轮要先报志愿。消息里写明该怎么办。"""
 
 
+class NotOpen(RucScoreError):
+    """学校现在不让看，例如下学期的课表还没有公布。不是出错，过些日子再来。"""
+
+
 class NotifyError(RucScoreError):
     """某个通知渠道发送失败。"""
 

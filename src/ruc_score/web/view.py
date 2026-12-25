@@ -13,12 +13,15 @@ from ruc_score.models import Course, Snapshot, Term, in_order, short_name
 from ruc_score.monitor import Monitor, Status
 from ruc_score.picker import MIN_INTERVAL, Picker
 from ruc_score.picks import Picks, Target
+from ruc_score.reminder import Reminder
 from ruc_score.storage import HistoryEntry, State
 
 HISTORY_SHOWN = 60
 
 
-def build(monitor: Monitor, picker: Picker, *, away: bool = False) -> dict[str, Any]:
+def build(
+    monitor: Monitor, picker: Picker, reminder: Reminder, *, away: bool = False
+) -> dict[str, Any]:
     """``away``：在服务器上运行，但是现在连不上，显示的是这台电脑上留的底。"""
     state, picks = monitor.store.load(), _picks(picker)
     watching = _monitor(monitor, state)
@@ -32,6 +35,7 @@ def build(monitor: Monitor, picker: Picker, *, away: bool = False) -> dict[str, 
         "grades": _grades(state.snapshot) if state.snapshot else None,
         "history": [_entry(entry, state) for entry in reversed(state.history[-HISTORY_SHOWN:])],
         "picks": picks,
+        "homework": _homework(reminder),
     }
 
 
@@ -107,6 +111,27 @@ def _target(target: Target) -> dict[str, Any]:
 def section(found: Section) -> dict[str, Any]:
     shown = {name: value for name, value in vars(found).items() if name != "row"}
     return {**shown, "free": found.free}
+
+
+def _homework(reminder: Reminder) -> dict[str, Any]:
+    try:
+        items, problem = reminder.items(), ""
+    except StateError as exc:
+        path = reminder.store.path
+        items, problem = [], f"作业读不出来，删掉 {path} 可以重新开始。原因是{exc}"
+    shown = [
+        {
+            "id": item.id,
+            "course": item.course,
+            "what": item.what,
+            "due": item.due,
+            "done": item.done,
+            "ahead": item.ahead,
+            "retrying": bool(item.delivered) and not item.done,
+        }
+        for item in items
+    ]
+    return {"items": shown, "problem": problem}
 
 
 def _grades(snapshot: Snapshot) -> dict[str, Any]:

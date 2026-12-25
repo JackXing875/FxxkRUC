@@ -173,7 +173,8 @@ def test_autostart_reports_whether_the_panel_is_up(run, monkeypatch, started: bo
 
 def test_doctor_before_login(run) -> None:
     code, output = run("doctor")
-    assert (code, output.count("待办"), output.count("失败")) == (0, 3, 0)
+    assert "课表" in output
+    assert (code, output.count("待办"), output.count("失败")) == (0, 4, 0)
 
 
 def test_doctor_in_the_cloud(run, signed_in: LoginService, ruc: FakeRuc, monkeypatch) -> None:

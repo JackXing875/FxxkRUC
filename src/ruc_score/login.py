@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import logging
 import time
 from collections.abc import Callable
 from threading import Event
@@ -16,6 +17,7 @@ from ruc_score.errors import (
     NetworkError,
     StateError,
 )
+from ruc_score.homework import notebook_store
 from ruc_score.remote.place import insist_here, runs_on
 from ruc_score.storage import Credentials, State, StateStore, import_session
 
@@ -64,6 +66,8 @@ class LoginService:
         client.adopt(token, method)
         session = client.export()
         with self.store.update() as state:
+            if not state.owner:
+                self._claim_homework(session.username)
             if state.owner and session.username != state.owner:
                 if not switch:  # 这句话会进公开的 Actions 日志，不能写出学号
                     raise AccountMismatch(
@@ -79,6 +83,17 @@ class LoginService:
             state.busy_until = 0.0
         return session
 
+    def _claim_homework(self, owner: str) -> None:
+        """第一次登录前手记的作业跟着第一个账号，之后换人不能再看。"""
+        store = notebook_store(self.config)
+        if store.path.exists():
+            try:
+                with store.update() as notebook:
+                    for item in notebook.mine(""):
+                        item.owner = owner
+            except (OSError, StateError):
+                logging.getLogger(__name__).warning("未能关联登录前的作业")
+
     def adopt_exported(self) -> bool:
         """采用环境变量里的会话，前提是它比已保存的更新。"""
         if not self.config.session or runs_on(self.config.home):
@@ -89,6 +104,8 @@ class LoginService:
                 return False
             if state.owner and owner != state.owner:
                 raise StateError("RUC_SCORE_SESSION 属于另一个学号，与现有记录不一致")
+            if not state.owner:
+                self._claim_homework(owner)
             state.session, state.owner = session, owner
             state.login_prompted_at = None
             state.renewal_notified = False

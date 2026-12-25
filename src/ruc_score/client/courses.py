@@ -6,21 +6,18 @@
 
 from __future__ import annotations
 
-import logging
 import re
-import traceback
-from collections.abc import Callable, Iterable
+from collections.abc import Iterable
 from dataclasses import dataclass, field
-from datetime import datetime
-from typing import Any, Literal, TypeVar
+from typing import Any, Literal
 
 from ruc_score.client import jw as api
+from ruc_score.client.fields import moment as _moment
+from ruc_score.client.fields import number as _number
+from ruc_score.client.fields import read as _read
+from ruc_score.client.fields import text as _text
 from ruc_score.client.jw import JwClient
-from ruc_score.errors import ApiError, EnrollError, NetworkError
-from ruc_score.models import CHINA
-
-log = logging.getLogger(__name__)
-T = TypeVar("T")
+from ruc_score.errors import ApiError, EnrollError
 
 REGULAR = "16"
 """常规选课。重修、补修、数学分层改选各有各的页面，这里不支持。"""
@@ -304,25 +301,6 @@ def verdict(error: ApiError) -> Verdict:
 # ---- 从学校的数据里取东西 ----
 
 
-def _read(what: str, data: Any, parse: Callable[[Any], T]) -> T:
-    """解析学校返回的数据。格式没见过的话，把字段名记进日志，内容不记。"""
-    try:
-        return parse(data)
-    except (AttributeError, IndexError, KeyError, TypeError, ValueError) as exc:
-        where = traceback.extract_tb(exc.__traceback__)[-1].lineno
-        problem = f"{type(exc).__name__}，第 {where} 行"
-        log.warning("看不懂学校返回的%s（%s），它的结构是 %s", what, problem, _outline(data))
-        raise NetworkError(f"看不懂学校返回的{what}，可能需要更新 RUC-Score") from None
-
-
-def _outline(data: Any, depth: int = 5) -> Any:
-    if isinstance(data, dict) and depth:
-        return {key: _outline(value, depth - 1) for key, value in [*data.items()][:60]}
-    if isinstance(data, list) and depth:
-        return [_outline(item, depth - 1) for item in data[:1]]
-    return type(data).__name__
-
-
 def _rounds(data: dict[str, Any]) -> list[Round]:
     return [
         Round(
@@ -478,31 +456,9 @@ def _bound(section: Section) -> bool:
     return bool(section.row.get("llsjbdh") or section.row.get("cfbs"))
 
 
-def _text(value: Any) -> str:
-    return "" if value is None else str(value).strip()
-
-
-def _number(value: Any) -> int | float | None:
-    try:
-        number = float(value)
-    except (TypeError, ValueError):
-        return None
-    return int(number) if number.is_integer() else number
-
-
 def _as_text(value: Any) -> str:
     """和页面上的 ``toString`` 一样：2.0 写成 2，没有或者是 0 就是空的。"""
     return str(value if isinstance(value, str) else _number(value) or "")
-
-
-def _moment(value: Any) -> float | None:
-    text = _text(value).replace("/", "-")
-    for pattern in ("%Y-%m-%d %H:%M:%S", "%Y-%m-%d %H:%M", "%Y-%m-%d"):
-        try:
-            return datetime.strptime(text, pattern).replace(tzinfo=CHINA).timestamp()
-        except ValueError:
-            continue
-    return None
 
 
 def _hours(starts: Any, ends: Any) -> str:

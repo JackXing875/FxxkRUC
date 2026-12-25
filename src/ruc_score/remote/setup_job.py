@@ -15,6 +15,7 @@ from threading import Event, Thread
 from typing import TYPE_CHECKING, Any
 
 from ruc_score.errors import RucScoreError, ServerError
+from ruc_score.homework import notebook_store
 from ruc_score.remote import carry, deploy
 from ruc_score.remote.link import seal
 from ruc_score.remote.place import Place
@@ -155,8 +156,12 @@ class Setup:
         if not mine or mine == found["owner"]:
             choices.insert(0, {"key": "theirs", "label": "用服务器上的"})
             waiting = len(carry.pick_store(config).load().waiting)
-            if waiting:
-                text += f"用服务器上的话，这台电脑上在等名额的 {waiting} 个班要在那边重新加。"
+            now, items = time.time(), notebook_store(config).load().mine(mine)
+            due = sum(item.due > now and not item.done for item in items)
+            again = [f"在等名额的 {waiting} 个班"] if waiting else []
+            again += [f"没做完的 {due} 项作业"] if due else []
+            if again:
+                text += f"用服务器上的话，这台电脑上{'和'.join(again)}要在那边重新加。"
         else:
             text += "和这台电脑上登录的不是同一个账号，换掉的话，那一份就没有了。"
         self.question = {"text": text, "choices": choices}

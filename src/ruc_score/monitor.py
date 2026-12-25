@@ -270,7 +270,7 @@ class Monitor:
         if previous is None:
             kept, changes, missing = snapshot, list[Change](), dict[str, int]()
             unsent = dict[str, list[Change]]()
-            self._send(messages.monitoring_started(snapshot))
+            self.send(messages.monitoring_started(snapshot))
         else:
             kept, changes, missing = compare(previous, snapshot, state.missing)
             unsent = self._announce(changes, state.unsent, previous, kept)
@@ -327,7 +327,8 @@ class Monitor:
 
     # ---- 通知 ----
 
-    def _send(self, compose: Compose | Mapping[str, Compose]) -> dict[str, Delivery]:
+    def send(self, compose: Compose | Mapping[str, Compose]) -> dict[str, Delivery]:
+        """发通知，返回各个渠道收到没有。没发出去的原因，页面上也会写着。"""
         sent = self.notifier.send(compose)
         if sent:
             self.undelivered = "；".join(item.error for item in sent.values() if not item.ok)
@@ -335,7 +336,7 @@ class Monitor:
 
     def tell(self, compose: Compose) -> bool:
         """发一条通知。是否至少有一个渠道送达；没有设置渠道也算，反正无处可发。"""
-        sent = self._send(compose)
+        sent = self.send(compose)
         return not sent or any(item.ok for item in sent.values())
 
     def _announce(
@@ -352,7 +353,7 @@ class Monitor:
         outboxes = {key: unsent.get(key, []) + changes for key in self.notifier.channels}
         due = {k: v for k, v in outboxes.items() if v and v != self._announced.get(k)}
         letters = {k: messages.grades_changed(v, previous, kept) for k, v in due.items()}
-        delivered = {key for key, item in self._send(letters).items() if item.ok}
+        delivered = {key for key, item in self.send(letters).items() if item.ok}
         self._announced |= {k: v for k, v in due.items() if k in delivered}
         return {k: v for k, v in due.items() if k not in delivered}
 
@@ -417,7 +418,7 @@ class Monitor:
         pending = self._new_link() if useful else None
         if pending is None and not self._refusal and 0 <= ago < cooldown:
             return False  # 还是没能生成链接，没有新的可说
-        sent = self._send(self._login_message(pending))
+        sent = self.send(self._login_message(pending))
         if not any(item.ok for item in sent.values()):
             return False
         self._missed = [key for key, item in sent.items() if not item.ok]
@@ -439,7 +440,7 @@ class Monitor:
     def _invite_missed(self, pending: PendingWeChat) -> None:
         """把同一个链接补发给上次没收到的渠道：电脑上弹出了通知，不代表手机也收到了。"""
         if self._missed:
-            sent = self._send(dict.fromkeys(self._missed, self._login_message(pending)))
+            sent = self.send(dict.fromkeys(self._missed, self._login_message(pending)))
             self._missed = [key for key, item in sent.items() if not item.ok]
 
     def _link_is_useful(self) -> bool:

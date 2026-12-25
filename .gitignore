@@ -15,6 +15,8 @@ dist/
 config.toml
 state.enc
 picks.enc
+homework.enc
+timetable.enc
 key
 
 # 编辑器与系统

@@ -20,6 +20,7 @@ import re
 import tarfile
 import time
 from collections.abc import Callable, Iterator
+from datetime import datetime, timedelta
 from pathlib import Path
 from typing import Any
 
@@ -32,6 +33,7 @@ from fake_ruc import FakeRuc, course, summary
 from ruc_score.config import Config
 from ruc_score.errors import ServerError
 from ruc_score.login import LoginService
+from ruc_score.models import CHINA
 from ruc_score.monitor import Monitor
 from ruc_score.remote import deploy, ssh
 from ruc_score.remote.ssh import Address, Connection, Key
@@ -147,6 +149,12 @@ def test_from_start_to_end(
             assert computer.do("picks", place) == {"questions": []}
         computer.do("picks", {"interval": 15}, "PUT")
 
+        ruc.lessons = [{"kc_name": "数据结构", "pksj": "10102"}]
+        assert computer.do("timetable")["lessons"][0]["name"] == "数据结构"
+        due = (datetime.now(CHINA) + timedelta(days=3)).strftime("%Y-%m-%dT%H:%M")
+        assert computer.do("homework", {"course": "数据结构", "due": due})["ok"]
+        (task,) = computer.ask("state")["homework"]["items"]
+
         # 装好，搬过去
         address = admin.connection.address
         form = {"address": address.host, "port": str(address.port), "user": address.user}
@@ -156,6 +164,11 @@ def test_from_start_to_end(
         until(lambda: computer.where() == "there ok", 300)
         session = config.store().load().session
         assert session and session.token == "", "登录跟着走了，这边不留"
+        assert computer.ask("timetable?semester=T1")["lessons"][0]["name"] == "数据结构"
+        assert computer.ask("state")["homework"]["items"] == [task]
+        assert computer.do("homework", {"id": task["id"], "done": True}, "PUT")["ok"]
+        ruc.lessons[0]["js_name"] = "教二2304"
+        assert computer.do("timetable")["lessons"][0]["place"] == "教二2304"
         assert admin.sh(f"stat -c %a {HOME}/.local/share/ruc-score/data") == "700"
 
         # 电脑关了，它自己也会选课。意外退出了会自动重新启动，一启动就看一次名额，不用等：
@@ -191,6 +204,8 @@ def test_from_start_to_end(
         session = config.store().load().session
         assert session and session.token
         assert _score(computer, "操作系统") == "88"
+        assert computer.ask("timetable")["lessons"][0]["place"] == "教二2304"
+        assert computer.ask("state")["homework"]["items"][0]["done"] is True
         picks = computer.ask("state")["picks"]
         assert picks["interval"] == 15
         assert {one["name"]: one["status"] for one in picks["targets"]} == {

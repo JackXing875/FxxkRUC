@@ -179,6 +179,36 @@ def create_app(panel: Panel) -> Flask:
         panel.picker.change(on=on, interval=interval, limit=limit)
         return jsonify(ok=True)
 
+    # ---- 课表和作业 ----
+
+    @app.get("/api/timetable")
+    def timetable() -> Response:
+        return jsonify(panel.schedule.view(request.args.get("semester", "")))
+
+    @app.post("/api/timetable")
+    def refresh_timetable() -> Response:
+        insist = _body().get("insist") is True
+        return jsonify(panel.schedule.refresh(**_texts("semester"), insist=insist))
+
+    @app.post("/api/homework")
+    def add_homework() -> Response:
+        panel.reminder.add(**_assignment(adding=True))
+        return jsonify(ok=True)
+
+    @app.put("/api/homework")
+    def change_homework() -> Response:
+        body = _body()
+        done = body.get("done")
+        if "done" in body and not isinstance(done, bool):
+            raise ConfigError("完成状态只能是 true 或 false")
+        panel.reminder.change(str(body.get("id")), **_assignment(), done=done)
+        return jsonify(ok=True)
+
+    @app.delete("/api/homework")
+    def remove_homework() -> Response:
+        panel.reminder.remove(str(_body().get("id")))
+        return jsonify(ok=True)
+
     # ---- 登录 ----
 
     @app.post("/api/login/wechat")
@@ -313,6 +343,18 @@ def _body() -> dict[str, Any]:
 def _texts(*names: str) -> dict[str, str]:
     body = _body()
     return {name: str(body.get(name) or "") for name in names}
+
+
+def _assignment(*, adding: bool = False) -> dict[str, str]:
+    body = _body()
+    result = {}
+    for name in ("course", "what", "due"):
+        if adding or name in body:
+            value = body.get(name, "")
+            if not isinstance(value, str):
+                raise ConfigError("课程、作业内容和截止时间请用文字填写")
+            result[name] = value
+    return result
 
 
 def _error(message: str, status: int, code: str = "") -> tuple[Response, int]:

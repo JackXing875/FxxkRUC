@@ -46,6 +46,8 @@ mypy
 | `src/ruc_score/diff.py` | 比较两次成绩，得出变动 |
 | `src/ruc_score/monitor.py` | 什么时候查、失败了怎么办、登录过期怎么恢复 |
 | `src/ruc_score/picker.py`、`picks.py` | 自动选课：什么时候看名额、什么情况下提交；想选的班的清单 |
+| `src/ruc_score/client/timetable.py`、`schedule.py` | 解析本人课表、节次、校历和学期，保存加密缓存 |
+| `src/ruc_score/homework.py`、`reminder.py` | 作业清单和按渠道发送的截止提醒 |
 | `src/ruc_score/traffic.py` | 校园网流量：多久看一次、什么时候提醒 |
 | `src/ruc_score/notify/`、`messages.py` | 通知渠道；通知的内容 |
 | `src/ruc_score/storage.py` | 加密的文件 |
@@ -84,7 +86,7 @@ python packaging/smoke.py
 - **日志和报错里不能出现成绩、学号、token 和通知渠道的密钥**。公开仓库的 Actions 日志谁都能看。
 - **同一时刻只在一个地方运行**。学校只让一个账号在一处登录，两边一起选课还会选重。不能确定服务器上的停了，电脑上就不开始。
 - **不给学校的服务器添麻烦**。不要缩短查分和看名额的最小间隔，出错时要拉长间隔。
-- **测试和截图里的数据必须是虚构的**。
+- **测试和截图里的数据必须是虚构的**。课表用 `tests/fake_ruc.py` 提供的接口，提醒用 `tests/conftest.py` 里的时钟和收件箱。网页演示可以直接打开 `#/timetable`，切换周次、添加作业、修改和勾选完成。
 
 ## 发布新版本
 

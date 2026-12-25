@@ -9,9 +9,10 @@ from typing import Any
 from jinja2 import Environment, PackageLoader
 
 from ruc_score.client import campus
-from ruc_score.client.courses import Section
+from ruc_score.client.courses import WEEKDAYS, Section
 from ruc_score.diff import Change, FieldChange
 from ruc_score.grading import format_point, letter
+from ruc_score.homework import HOUR, Homework
 from ruc_score.models import CHINA, Course, Snapshot, short_name
 from ruc_score.notify import Compose, Message
 
@@ -157,6 +158,49 @@ def _picking(title: str, lines: list[str]) -> Compose:
 def _about(section: Section) -> list[str]:
     about = "，".join(filter(None, [section.title, section.teacher, *section.times]))
     return [f"{about}。"] if about else []
+
+
+# ---- 作业 ----
+
+
+def homework_due(items: list[Homework], now: float) -> Compose:
+    """``items`` 里先截止的在前。"""
+    first = items[0]
+    title = f"还有 {_time_left(first.due - now)}截止：{first.course}"
+    if len(items) > 1:
+        title = f"有 {len(items)} 项作业快截止了"
+    urgent = first.due - now <= HOUR
+
+    def compose(detail: str) -> Message:
+        if detail == "minimal":
+            return _message("有作业快截止了", ["打开面板查看详情。"], urgent=urgent)
+        lines = []
+        for item in items:
+            parts = [item.course if len(items) > 1 else "", item.what if detail == "full" else ""]
+            about = "，".join(filter(None, [*parts, _date(item.due)]))
+            if len(items) > 1:
+                lines.append(f"· {about} 截止，还有 {_time_left(item.due - now)}")
+            else:
+                lines.append(f"{about} 截止。")
+        return _message(title, lines, urgent=urgent)
+
+    return compose
+
+
+def _date(at: float) -> str:
+    """``12月28日（周一）23:59``"""
+    day = datetime.fromtimestamp(at, CHINA)
+    return f"{day.month}月{day.day}日（周{WEEKDAYS[day.weekday()]}）{day:%H:%M}"
+
+
+def _time_left(seconds: float) -> str:
+    """「1 天」「5 小时」「1 小时 20 分钟」。发得晚了几分钟的，也还是说「1 天」。"""
+    minutes = max(round(seconds / 60), 1)
+    if minutes > 23.5 * 60:
+        return "1 天"
+    hours, rest = divmod(minutes, 60)
+    parts = [f"{hours} 小时" if hours else "", f"{rest} 分钟" if rest else ""]
+    return " ".join(part for part in parts if part)
 
 
 # ---- 校园网 ----

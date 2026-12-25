@@ -43,7 +43,7 @@ export default function whereabouts(root, actions) {
 
   const here = (problem) => [
     h('h3', null, '在这台电脑上'),
-    h('p', { class: 'hint' }, clauses('电脑睡眠、关机，或者退出 RUC-Score，查分和选课就停了。有自己的 Linux 服务器的话，可以放到上面，全天都在运行。')),
+    h('p', { class: 'hint' }, clauses('电脑睡眠、关机，或者退出 RUC-Score，查分、选课和作业提醒就停了。有自己的 Linux 服务器的话，可以放到上面，全天都在运行。')),
     problem && h('p', { class: 'problem' }, clauses(`${problem}。`)),
     h('div', { class: 'row' }, button('放到服务器上', () => go('address'))),
   ];
@@ -233,7 +233,7 @@ export default function whereabouts(root, actions) {
 
   /** 另一台电脑也连着，本人还是要停掉它。 */
   async function stopThere() {
-    const texts = ['上面的成绩、设置和选课清单都会删掉，只留这台电脑上的。', '连着它的另一台电脑会提示，服务器上的已经不能用了。'];
+    const texts = ['上面的成绩、课表、作业、设置和选课清单都会删掉，只留这台电脑上的。', '连着它的另一台电脑会提示，服务器上的已经不能用了。'];
     if (await confirm('停掉服务器上的？', texts, '停掉')) await send('remove');
   }
 

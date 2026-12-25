@@ -125,6 +125,33 @@ Referer: https://jw.ruc.edu.cn/Njw2017/index.html
 | `security.httpstatu.401.3021` | 在线终端数过多 | 暂停半小时 |
 | `HTTP_STATUS.429` | 请求太频繁 | 拉长间隔 |
 
+## 课表
+
+对应[学生课表页](https://jw.ruc.edu.cn/Njw2017/index.html#/student/student-course-list/)。按公开前端脚本整理，接口字段由模拟响应覆盖，尚未用真实学生账号核对。以下均通过已有登录会话请求，资源号除公共字典外是 `XSMH0701`。
+
+| 顺序 | 接口 | 请求与响应 |
+| --- | --- | --- |
+| 学期 | `/jwxtpt/v1/jczy/jwPublic_dic/findPublicDic` | 传 `{"JwPublicXnxq": {}}`。取同名数组，`sfdqxqcode=1` 表示当前学期 |
+| 节次 | `/jwxtpt/v1/xsd/xsdjsjygl_info/searchPkgl002List` | 传 `jczy013id` 和 `dwcheck: "1"`。取匹配学期的最后一套时间模式，只有 `sfxscxdycode=1` 才继续。节次看 `pkgl00201List[].zyxjs` |
+| 本人课表 | `/jwxtpt/v1/xsd/xsdqxxkb_info/searchOneXskbList` | 传 `jczy013id` 和上一步的 `pkgl002id`，省略周次，读取整个学期 |
+| 校历 | `/jwxtpt/v1/jczy/educationInfo_jxzlInfo/findWeekCalendarList` | 传 `xnxq`（学期 ID）。`jxzllist` 里的 `rq` 是日期，`zc` 是周次，`remark` 和 `zlbzlb_name` 是校历说明 |
+
+`pksj` 的第一位是星期，后面每两位是一节，例 `10102` 表示周一第 1、2 节。时间优先取课上的 `idjkssj`、`idjjssj`，否则按节次补齐。周次先看 `pkzcmx`，再看 `pkzc` 和 `sjbz_name` 的单双周标记。`sftkcode=1` 是停开，`pkztcode=8` 是会议占位。校历缺失时不推算今天是第几周。
+
+面板的 `GET /api/timetable?semester=…` 只读缓存。向 `POST /api/timetable` 提交可选的 `semester` 获取新课表，省略时用当前学期。自动更新遇到账号在别处登录时会让开，只有手动刷新传 `insist: true`。
+
+### 作业
+
+作业由本人录入。面板在 `GET /api/state` 的 `homework.items` 里返回本人的作业，`due` 是 Unix 秒数，`ahead` 是还要提前多少秒提醒。以下写操作需要面板的访问权限和 `X-RUC-Score: 1` 请求头。
+
+| 请求 | JSON 内容 |
+| --- | --- |
+| `POST /api/homework` | `course`、可选的 `what`、`due`（北京时间，格式 `YYYY-MM-DDTHH:MM`），截止时间在未来 366 天内 |
+| `PUT /api/homework` | `id` 和要改的字段，支持上面三项和布尔值 `done` |
+| `DELETE /api/homework` | `id` |
+
+提醒线程在面板启动时运行，不受查分时段限制。提前 86400 秒和 3600 秒触发，过期或已完成的作业不发送。失败的渠道单独重试，到了下一次提醒时间，只发送最新一次。
+
 ## 选课
 
 来自 `/Njw2017/student/student-choice-center/` 下面的页面。按官网的先后顺序是：

@@ -710,7 +710,7 @@ def test_demo_selects_a_class_when_a_seat_opens(monkeypatch: pytest.MonkeyPatch)
         now = time.time()
         monkeypatch.setattr("ruc_score.web.demo.time", SimpleNamespace(time=lambda: now + 100))
         picker.step()
-        (target,) = view.build(monitor, picker)["picks"]["targets"]
+        (target,) = view.build(monitor, picker, panel.reminder)["picks"]["targets"]
         assert (target["name"], target["status"], target["taken"]) == (
             "敦煌文献导读",
             "selected",

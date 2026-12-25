@@ -13,6 +13,7 @@ from ruc_score.client.cas import CAS_URL, JW_URL, CasClient
 from ruc_score.client.courses import CourseCenter
 from ruc_score.client.http import Http
 from ruc_score.client.jw import JwClient
+from ruc_score.client.timetable import Timetables
 from ruc_score.errors import ApiError, LoginRequired, NetworkError, SessionExpired
 from ruc_score.models import (
     DEFAULT_ITEMS,
@@ -95,6 +96,7 @@ class RucClient:
             self.http, self.session.token, jw_url=jw_url, paths=paths, role=self.session.role
         )
         self.courses = CourseCenter(self.jw)
+        self.timetables = Timetables(self.jw)
         self.items = dict(items or {})
         """分项成绩的编号与名称。"""
         self.on_renewal: Callable[[], None] = lambda: None
@@ -258,7 +260,7 @@ class RucClient:
 
     def _minor(self, custom: dict[str, Any]) -> dict[str, list[dict[str, Any]]]:
         """辅修、双学位等非主修方案的成绩，按方案类别分组。"""
-        types = (self.jw.call(api.PROGRAM_TYPES, {"JwPublicFalb": {}}) or {}).get("JwPublicFalb")
+        types = (self.jw.call(api.DICTIONARIES, {"JwPublicFalb": {}}) or {}).get("JwPublicFalb")
         if not types:  # 至少也有"主修"。当成没有辅修的话，这期间出的分就不会通知了
             raise NetworkError("没有查到辅修的培养方案，忽略这次结果")
         found: dict[str, list[dict[str, Any]]] = {}
