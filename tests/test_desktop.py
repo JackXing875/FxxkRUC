@@ -304,8 +304,7 @@ def test_autostart_can_be_switched_in_the_settings(
 def test_update_check(
     monitor: Monitor, monkeypatch: pytest.MonkeyPatch, released: str, newer: str
 ) -> None:
-    page = f"https://github.com/JackXing875/FxxkRUC/releases/tag/{released}"
-    answer_from_github(monkeypatch, {"Location": page})
+    answer_from_github(monkeypatch, f"/tag/{released}")
     client = create_app(Panel(monitor)).test_client()
     reply = client.post("/api/update", headers=HEADERS)
     assert reply.json == {"version": newer, "page": update.RELEASES}
@@ -313,13 +312,13 @@ def test_update_check(
 
 def test_versions_are_compared_as_numbers(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(update, "__version__", "2.9.0")
-    answer_from_github(monkeypatch, {"Location": "/releases/tag/v2.10.0"})
+    answer_from_github(monkeypatch, "/tag/v2.10.0")
     assert update.newer_version() == "2.10.0"
 
 
 def test_update_check_without_an_answer(monkeypatch: pytest.MonkeyPatch) -> None:
-    answer_from_github(monkeypatch, {})
-    with pytest.raises(NetworkError, match="HTTP 302"):
+    answer_from_github(monkeypatch, "")  # 一版也没有发布过
+    with pytest.raises(NetworkError, match="HTTP 200"):
         update.newer_version()
 
     def offline(*_: Any, **__: Any) -> None:
@@ -330,10 +329,10 @@ def test_update_check_without_an_answer(monkeypatch: pytest.MonkeyPatch) -> None
         update.newer_version()
 
 
-def answer_from_github(monkeypatch: pytest.MonkeyPatch, headers: dict[str, str]) -> None:
+def answer_from_github(monkeypatch: pytest.MonkeyPatch, page: str) -> None:
+    """最后跳转到了发布页里的哪一页。"""
     reply = update.requests.Response()
-    reply.status_code = 302
-    reply.headers.update(headers)
+    reply.status_code, reply.url = 200, f"{update.PROJECT}/releases{page}"
     monkeypatch.setattr(update.requests, "head", lambda *_, **__: reply)
 
 

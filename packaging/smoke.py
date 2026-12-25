@@ -22,6 +22,7 @@ import urllib.request
 import winreg
 from collections.abc import Callable, Iterator
 from datetime import datetime, timedelta, timezone
+from functools import partial
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from threading import Thread
@@ -36,6 +37,8 @@ SETUP = Path(__file__).resolve().parent.parent / "dist/RUC-Score-Setup.exe"
 RUN_KEY = r"Software\Microsoft\Windows\CurrentVersion\Run"
 UNINSTALL_KEY = r"Software\Microsoft\Windows\CurrentVersion\Uninstall\RUC-Score_is1"
 QUIET = ("/VERYSILENT", "/SUPPRESSMSGBOXES", "/NORESTART")
+LONG_AGO = 978_307_200
+"""2001 年。更新之前把程序的修改时间改成它，更新以后就认得出是不是原来那一份。"""
 
 
 def main() -> None:
@@ -80,8 +83,10 @@ def walk(profile: Path, program: Path) -> None:
     check("端口上没有 SSH" in answer.get("error", ""), f"连接服务器的组件不对：{answer}")
 
     step("正在运行时升级")
+    mark(program)
     run(SETUP, *QUIET)
     check(not (data / "panel.json").exists(), "旧的程序没有退出")
+    check(replaced(program), "没有换成新的")
 
     step("再次启动，打开窗口")
     second = start(at_startup, data)
@@ -92,16 +97,30 @@ def walk(profile: Path, program: Path) -> None:
     with github(profile):
         step("在程序里更新")
         run(program / "RUC-Score.exe", "web", "--stop")
-        check(update(start(at_startup, data), data), "更新以后没有重新打开")
-        tidy(program)
+        mark(program)
+        check(update(start(at_startup, data), data), "安装日志里没有说装好了")
+        check(replaced(program), "没有换成新的")
 
         step("更新到一半出了问题")
+        mark(program)
         blocked = program / "LICENSES.txt"
         blocked.unlink()
         blocked.mkdir()  # 换成同名的文件夹，安装程序写到这里就会失败
         check(not update(json.loads((data / "panel.json").read_text("utf-8")), data), "本该失败")
-        tidy(program)
-        blocked.rmdir()
+        check(not replaced(program), "没有换回原来的")
+
+    step("上次更新到一半断了电，这次又没装上")
+    run(program / "RUC-Score.exe", "web", "--stop")
+    cut_short(program)
+    check(subprocess.run([str(SETUP), *QUIET], timeout=180).returncode, "本该失败")
+    check(not replaced(program), "没有换回原来的")
+
+    step("又断了一次电，这次装上了")
+    cut_short(program)
+    blocked.rmdir()
+    run(SETUP, *QUIET)
+    check(replaced(program), "没有换成新的")
+    start(at_startup, data)
 
     step("正在运行时卸载")
     run(program / "unins000.exe", *QUIET)
@@ -147,10 +166,27 @@ def update(panel: dict[str, Any], data: Path) -> bool:
     return "Installation process succeeded." in log.read_text("utf-8", "replace")
 
 
-def tidy(program: Path) -> None:
-    """换下来的旧文件要删干净，程序要是完整的。"""
-    check(not list(program.glob("*.old")), "旧版本的文件还在")
+def mark(program: Path) -> None:
+    """给现在的文件做上记号。新旧两份的内容一样，不做记号就分不出来。"""
+    os.utime(program / "RUC-Score.exe", (LONG_AGO, LONG_AGO))
+    (program / "_internal/marked").touch()
+
+
+def replaced(program: Path) -> bool:
+    """做了记号的文件有没有换成新的。不管换没换，都要是完整的一份，也只有这一份。"""
+    check(not list(program.glob("*.old")), "挪到一边的文件还在")
     check((program / "_internal/python313.dll").exists(), "程序不完整")
+    new = (program / "RUC-Score.exe").stat().st_mtime != LONG_AGO
+    check(new != (program / "_internal/marked").exists(), "程序一半新一半旧")
+    return new
+
+
+def cut_short(program: Path) -> None:
+    """弄成更新到一半断了电的样子：旧的挪到了一边，新的才写了一点。"""
+    for path in (program / "RUC-Score.exe", program / "_internal"):
+        wait(partial(path.rename, f"{path}.old"), "程序没有退出")
+    (program / "RUC-Score.exe").write_bytes(b"MZ")
+    (program / "_internal").mkdir()
 
 
 @contextlib.contextmanager
@@ -180,10 +216,8 @@ def github(folder: Path) -> Iterator[None]:
             self.rfile, self.wfile = (self.connection.makefile(mode) for mode in ("rb", "wb"))
 
         def do_HEAD(self) -> None:
-            self.send_response(302)
-            self.send_header(
-                "Location", "https://github.com/JackXing875/FxxkRUC/releases/tag/v99.0.0"
-            )
+            self.send_response(302 if self.path.endswith("/latest") else 200)
+            self.send_header("Location", "/JackXing875/FxxkRUC/releases/tag/v99.0.0")
             self.send_header("Content-Length", "0")
             self.end_headers()
 

@@ -92,6 +92,7 @@ end;
 { 正在运行的程序，它的文件不能改写 }
 function Writable(Path: String): Boolean;
 begin
+  Result := False;
   try
     TFileStream.Create(Path, fmOpenReadWrite or fmShareDenyNone).Free;
     Result := True;
@@ -142,6 +143,7 @@ function Copied(Source, Target: String): Boolean;
 var
   Tries: Integer;
 begin
+  Result := False;
   while not Result and (Tries < 25) do
   begin
     Result := CopyFile(Source, Target, False);

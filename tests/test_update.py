@@ -40,14 +40,20 @@ class GitHub:
         self.breaks_after = 0
         """发到这么多字节就断开，只断一次。"""
         self.down = False
+        self.renamed = False
+        """仓库改了名，旧的地址会跳转过去。"""
         self.asked: list[str] = []
         """下载安装程序时要的是哪一段。"""
 
     def answer(self, http: BaseHTTPRequestHandler) -> None:
         if self.down:
             http.send_error(503)
+        elif self.renamed and "/FxxkRUC/" in http.path:
+            self._reply(http, 301, {"Location": http.path.replace("FxxkRUC", "RUC-Score")})
         elif http.path.endswith("/releases/latest"):
             self._reply(http, 302, {"Location": f"/releases/tag/v{self.latest}"})
+        elif http.path.startswith("/releases/tag/"):
+            self._reply(http, 200, {})
         elif http.path.startswith("/JackXing875/"):
             self._reply(http, 302, {"Location": f"/files/{http.path.rsplit('/', 1)[1]}"})
         elif http.path.endswith(update.CHECKSUM):
@@ -121,6 +127,13 @@ def test_download(github: GitHub, tmp_path: Path) -> None:
     assert seen[-1] == 1
     assert fetch(tmp_path / "update") == found
     assert github.asked == [""], "已经下载好的，不用再下一遍"
+
+
+def test_repository_can_be_renamed(github: GitHub, tmp_path: Path) -> None:
+    """装出去的程序里写着旧的地址，仓库改名以后也要能更新。"""
+    github.renamed = True
+    assert update.newer_version() == "99.0.0"
+    assert fetch(tmp_path).read_bytes() == SETUP
 
 
 @pytest.mark.parametrize("ranges", [True, False])
