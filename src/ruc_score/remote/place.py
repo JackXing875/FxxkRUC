@@ -12,7 +12,7 @@ from pathlib import Path
 from typing import Literal
 
 from ruc_score.errors import Elsewhere, StateError
-from ruc_score.storage import write_private
+from ruc_score.storage import delete, write_private
 
 RECORD = "server.json"
 
@@ -75,7 +75,7 @@ class Place:
 
 
 def forget(home: Path) -> None:
-    (home / RECORD).unlink(missing_ok=True)
+    delete(home / RECORD)
 
 
 def insist_here(home: Path) -> None:

@@ -17,7 +17,7 @@ import sys
 import tempfile
 import time
 import zlib
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 from dataclasses import asdict, dataclass, field
 from pathlib import Path
 from threading import RLock
@@ -285,7 +285,7 @@ def write_private(path: Path, data: bytes) -> None:
             file.write(data)
             file.flush()
             os.fsync(file.fileno())  # 不等它真的写进硬盘就替换，断电后留下的可能是空文件
-        _replace(Path(temp), path)
+        _patiently(lambda: Path(temp).replace(path))
     except BaseException:
         with contextlib.suppress(OSError):
             Path(temp).unlink()
@@ -297,14 +297,19 @@ def private_dir(path: Path) -> None:
     path.mkdir(mode=0o700, parents=True, exist_ok=True)
 
 
-def _replace(source: Path, target: Path) -> None:
-    """Windows 上，正被杀毒或同步软件读取的文件不能替换，通常等一下就好。"""
+def delete(path: Path) -> None:
+    """删掉文件，本来就没有也不要紧。"""
+    _patiently(lambda: path.unlink(missing_ok=True))
+
+
+def _patiently(action: Callable[[], object]) -> None:
+    """Windows 上，正被杀毒或同步软件读取的文件不能替换，也不能删，通常等一下就好。"""
     for wait in (0.05, 0.1, 0.2, 0.4, 0.8):
         with contextlib.suppress(PermissionError):
-            source.replace(target)
+            action()
             return
         time.sleep(wait)
-    source.replace(target)
+    action()
 
 
 # ---- 会话的导出与导入：本地登录，云端使用 ----

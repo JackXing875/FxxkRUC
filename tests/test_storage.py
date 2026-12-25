@@ -23,6 +23,7 @@ from ruc_score.storage import (
     State,
     StateStore,
     Vault,
+    delete,
     export_session,
     file_lock,
     import_session,
@@ -132,8 +133,9 @@ def test_a_stuck_process_does_not_block_forever(
     store.load()
 
 
-def test_file_being_read_can_still_be_replaced(tmp_path: Path) -> None:
-    """杀毒软件扫描时会短暂占用文件，Windows 上这时不能替换。"""
+@pytest.mark.parametrize("deleting", [False, True])
+def test_file_being_read_can_still_be_replaced(deleting: bool, tmp_path: Path) -> None:
+    """杀毒软件扫描时会短暂占用文件，Windows 上这时不能替换，也不能删。"""
     path = tmp_path / "file"
     path.write_bytes(b"old")
 
@@ -146,9 +148,10 @@ def test_file_being_read_can_still_be_replaced(tmp_path: Path) -> None:
     scanner = threading.Thread(target=scan)
     scanner.start()
     opened.wait()
-    write_private(path, b"new")
+    delete(path) if deleting else write_private(path, b"new")
     scanner.join()
-    assert path.read_bytes() == b"new"
+    assert path.exists() != deleting
+    assert deleting or path.read_bytes() == b"new"
 
 
 def test_key_is_generated_only_once(tmp_path: Path) -> None:

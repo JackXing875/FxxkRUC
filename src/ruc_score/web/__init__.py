@@ -26,7 +26,7 @@ from ruc_score.config import Config
 from ruc_score.errors import ConfigError
 from ruc_score.monitor import Monitor
 from ruc_score.remote.outbox import Outbox
-from ruc_score.storage import write_private
+from ruc_score.storage import delete, write_private
 from ruc_score.web.app import COOKIE, HEADER, LOCAL_HOSTS, create_app
 from ruc_score.web.demo import demo_monitor
 from ruc_score.web.panel import Panel, Shell
@@ -89,7 +89,7 @@ def hosting(
         finally:
             panel.stop(60 if at else 3)  # 服务器上没有人等着，正在查分或者选课就让它做完
             if url and not demo:
-                record.unlink(missing_ok=True)
+                delete(record)
             # 套接字要在服务器自己的线程里关。这时可能还有回复没收尾，它再报错也没有意义
             logging.getLogger("waitress").disabled = True
             with contextlib.suppress(OSError):
