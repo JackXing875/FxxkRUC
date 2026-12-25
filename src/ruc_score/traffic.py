@@ -1,0 +1,129 @@
+"""看着校园网的流量，不多了就提醒一次。
+
+只有连着校园网的电脑才查得到，所以查分放到服务器上以后，这件事也还是由本人的电脑来做。
+"""
+
+from __future__ import annotations
+
+import logging
+import time
+from collections.abc import Callable
+from pathlib import Path
+from threading import Event
+from typing import Any
+
+from ruc_score import messages
+from ruc_score.client import campus
+from ruc_score.client.campus import GB, Usage, size
+from ruc_score.errors import NetworkError
+from ruc_score.monitor import nap
+from ruc_score.notify import Compose
+from ruc_score.storage import delete, write_private
+
+EVERY_SECONDS = 5 * 60
+NEAR_SECONDS = 2 * 60
+"""快到要提醒的时候，看得勤一点。"""
+RETRY_SECONDS = (60, 2 * 60, 5 * 60, 10 * 60)
+"""查不到的时候隔多久再试。多半是没有连校园网，不用一直试。"""
+
+log = logging.getLogger(__name__)
+
+
+class Meter:
+    """隔几分钟看一次，少于本人定的数就提醒一次。
+
+    ``limit`` 是剩多少 GB 时提醒，0 就是不用这项功能。提醒过没有记在 ``path``，重新启动也不会
+    再说一遍；充了流量或者到了下个月，又会重新开始看。
+    """
+
+    def __init__(
+        self,
+        path: Path,
+        limit: Callable[[], float],
+        tell: Callable[[Compose], bool],
+        changed: Callable[[], None] = lambda: None,
+        clock: Callable[[], float] = time.time,
+    ) -> None:
+        self.usage: Usage | None = None
+        self.problem = ""
+        self._path = path
+        self._limit = limit
+        self._tell = tell
+        self._changed = changed
+        self._clock = clock
+        self._due = 0.0
+        self._failures = 0
+        self._wake = Event()
+        self._stopping = Event()
+
+    def run(self) -> None:
+        while not self._stopping.is_set():
+            self._due = self._clock() + self.look()
+            nap(lambda: self._due, self._wake, self._clock)
+            self._wake.clear()
+
+    def hurry(self) -> None:
+        """设置改过了，马上看一次。"""
+        self._wake.set()
+
+    def stop(self) -> None:
+        self._stopping.set()
+        self._wake.set()
+
+    def look(self) -> float:
+        """看一次，返回过多久再来看。"""
+        usage, problem, again = None, "", float(EVERY_SECONDS)
+        if self._limit():
+            try:
+                usage = campus.traffic()
+                self._failures = 0
+            except NetworkError as exc:
+                problem = str(exc)
+                again = RETRY_SECONDS[min(self._failures, len(RETRY_SECONDS) - 1)]
+                self._failures += 1
+        if self._stopping.is_set():
+            return again
+        changed = (usage, problem) != (self.usage, self.problem)
+        self.usage, self.problem = usage, problem
+        if usage:
+            again = self._weigh(usage, self._limit())
+        if changed:
+            self._changed()
+        return again
+
+    def _weigh(self, usage: Usage, limit: float) -> float:
+        """不多了就提醒。返回过多久再来看。"""
+        if usage.left >= limit * GB:
+            delete(self._path)
+        elif self._reminded() != usage.renews_at and self._tell(messages.traffic_low(usage, limit)):
+            log.info("提醒过校园网流量不多了")
+            write_private(self._path, str(usage.renews_at).encode())
+        return NEAR_SECONDS if usage.left < 2 * limit * GB else EVERY_SECONDS
+
+    def _reminded(self) -> float | None:
+        """提醒过的是算到什么时候的流量，没有提醒过就是 ``None``。"""
+        try:
+            return float(self._path.read_text(encoding="utf-8"))
+        except (FileNotFoundError, ValueError):
+            return None
+
+    @property
+    def left(self) -> str:
+        """还能用多少。查不到，或者不限量，就是空的。"""
+        found = self.usage if self._limit() else None
+        return size(found.left) if found and found.left != float("inf") else ""
+
+    def view(self) -> dict[str, Any] | None:
+        """页面上要显示的。没有用这项功能就是 ``None``。"""
+        limit, usage = self._limit(), self.usage
+        if not limit:
+            return None
+        return {
+            "left": self.left,
+            "low": usage is not None and usage.left < limit * GB,
+            "paid": usage.paid if usage else "",
+            "spent": usage.spent if usage else "",
+            "plan": usage.plan if usage else "",
+            "problem": self.problem,
+            "page": campus.PAGE,
+        }

@@ -31,6 +31,7 @@ from ruc_score.notify import Notifier
 from ruc_score.picker import DAYTIME, Picker
 from ruc_score.remote.outbox import Outbox
 from ruc_score.remote.place import Place
+from ruc_score.traffic import Meter
 from ruc_score.web import view
 
 if TYPE_CHECKING:
@@ -86,6 +87,8 @@ class Panel:
         self._login = Lock()
         """学校的登录流程是有状态的，页面上的重复点击要排队。"""
         self._threads: list[Thread] = []
+        self.meter = None if outbox else self._campus_meter()
+        """校园网的流量。服务器不在校园网里，查不到。"""
         self.server: Server | None = None
         """没有放到服务器上的话，连 SSH 的组件都不载入，多数人用不着。"""
         if Place.load(self.config.home):
@@ -98,11 +101,15 @@ class Panel:
             self._launch()
         if self.server:
             self.server.start()
+        if self.meter and not self.demo:
+            Thread(target=self.meter.run, name="traffic", daemon=True).start()
 
     def stop(self, timeout: float = 3) -> None:
         """手上正在做的，最多等它 ``timeout`` 秒。"""
         if self.server:
             self.server.stop()
+        if self.meter:
+            self.meter.stop()
         self._stop_threads(timeout)
 
     def _launch(self) -> None:
@@ -112,6 +119,14 @@ class Panel:
         ]
         for thread in self._threads:
             thread.start()
+
+    def _campus_meter(self) -> Meter:
+        return Meter(
+            self.config.home / "traffic-reminded",
+            limit=lambda: self.config.traffic.remind_below,
+            tell=lambda compose: self.monitor.tell(compose),
+            changed=self.changed,
+        )
 
     def _stop_threads(self, timeout: float) -> bool:
         """返回是不是都停下来了。"""
@@ -155,7 +170,11 @@ class Panel:
         self.changed()
 
     def mirror(self, config: Config) -> None:
+        """换成新的设置。"""
+        before = self.config.traffic
         self.monitor.reconfigure(config)
+        if self.meter and config.traffic != before:
+            self.meter.hurry()
 
     def changed(self, result: Result | None = None) -> None:
         if self.shell:
@@ -175,6 +194,7 @@ class Panel:
             "demo": self.demo,
             "autostart": autostart.enabled() if self.shell else None,
             "update": asdict(self.updater.progress) if self.updater else None,
+            "traffic": self.meter.view() if self.meter else None,
             "server": server.view() if server else None,
             "setup": setup.view() if setup else None,
             "move": self.outbox.move if self.outbox else "",
@@ -319,7 +339,7 @@ class Panel:
         return settings.describe(self.monitor.config)
 
     def save_settings(self, data: dict[str, Any]) -> dict[str, Any]:
-        self.monitor.reconfigure(settings.save(self.monitor.config, data))
+        self.mirror(settings.save(self.monitor.config, data))
         return self.settings()
 
     def test_channel(self, channel: dict[str, Any]) -> None:

@@ -39,6 +39,8 @@ export default function settings(root, actions) {
   const account = slot(root);
   const place = whereabouts(root, actions);
   const form = h('form', null, h('p', { class: 'loading' }, '正在读取'));
+  const campus = h('div', { role: 'status' });
+  const network = slot(campus);
   const about = program(actions);
   root.append(form, about.node);
   form.addEventListener('submit', (event) => event.preventDefault());
@@ -133,6 +135,13 @@ export default function settings(root, actions) {
             toggle('include_graduate', '包括研究生课程'),
           ),
         ),
+        // 服务器上的程序旧一些的话，还没有这一项
+        draft.traffic &&
+          group(
+            '校园网流量',
+            h('p', { class: 'fill' }, '可用流量少于 ', numberInput(draft.traffic, 'remind_below', '流量少于多少 GB 时提醒', 0, 1000, 'any'), clauses(' GB 时提醒我，填 0 就不查。')),
+            campus,
+          ),
         !draft.read_only &&
           h(
             'div',
@@ -209,6 +218,7 @@ export default function settings(root, actions) {
     account(state.account, () => showAccount(state.account));
     place(state);
     about.update(state);
+    network([state.traffic], () => state.traffic && flow(state.traffic));
     const now = state.server?.phase === 'there' && state.server.link === 'ok';
     const moved = away !== undefined && away !== now;
     away = now;
@@ -282,9 +292,9 @@ function progress({ done, phase, problem, version }, current) {
   if (phase === 'installing') return h('p', null, clauses('正在更新，这个窗口会关掉，装好以后自动打开。'));
   if (phase === 'downloading') return h('p', null, clauses(`有新版本 ${version}，正在下载，${Math.floor(done * 100)}%。`));
   if (phase === 'ready' && !problem) return h('p', null, clauses(`新版本 ${version} 已经下载好了。`));
-  const what = phase === 'ready' ? `没有更新到 ${version}，现在还是 ${current}。` : `有新版本 ${version}，还没有下载完。`;
-  const next = phase === 'ready' ? '可以再试一次，也可以' : '过一会儿会接着下载，也可以';
-  return h('p', { class: 'problem' }, clauses(`${what}${problem}。${next}`), download('自己下载安装'), '。');
+  const what = phase === 'ready' ? `没有更新到 ${version}，现在还是 ${current}。` : `有新版本 ${version}，还没有下载好。`;
+  const next = phase === 'ready' ? '。可以再试一次，也可以' : '，也可以';
+  return h('p', { class: 'problem' }, clauses(`${what}${problem}${next}`), download('自己下载安装'), '。');
 }
 
 function report(found) {
@@ -299,8 +309,19 @@ function report(found) {
   ].filter(Boolean);
 }
 
-function numberInput(target, key, label, min, max) {
-  const input = h('input', { type: 'number', min, max, step: 1, required: true, value: target[key], 'aria-label': label });
+/** 校园网现在还剩多少。 */
+function flow({ left, page, paid, plan, problem, spent }) {
+  if (problem) return h('p', { class: 'hint' }, clauses(`现在查不到：${problem}。连上以后会自动接着查。`));
+  if (!spent) return h('p', { class: 'hint' }, '正在查');
+  const now = [left ? `现在还剩 ${left}` : '现在不限流量', paid, spent].filter(Boolean).join('，');
+  return [
+    h('p', { class: 'hint' }, clauses(`${now}。`), h('a', { href: page, target: '_blank', rel: 'noreferrer' }, '去看看')),
+    plan && h('p', { class: 'hint' }, clauses(`套餐是「${plan}」。`)),
+  ];
+}
+
+function numberInput(target, key, label, min, max, step = 1) {
+  const input = h('input', { type: 'number', min, max, step, required: true, value: target[key], 'aria-label': label });
   input.addEventListener('input', () => (target[key] = input.valueAsNumber));
   return input;
 }

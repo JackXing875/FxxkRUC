@@ -28,7 +28,7 @@ from ruc_score.monitor import Monitor
 from ruc_score.remote.outbox import Outbox
 from ruc_score.storage import delete, write_private
 from ruc_score.web.app import COOKIE, HEADER, LOCAL_HOSTS, create_app
-from ruc_score.web.demo import demo_monitor
+from ruc_score.web.demo import demo_monitor, demo_traffic
 from ruc_score.web.panel import Panel, Shell
 
 RECORD = "panel.json"
@@ -67,6 +67,8 @@ def hosting(
         monitor.login.adopt_exported()
         token = config.web.token if demo or at else token_for(config)
         panel = Panel(monitor, token=token, demo=demo, shell=shell, outbox=outbox)
+        if demo and panel.meter:
+            panel.meter.usage = demo_traffic()
         app = create_app(panel)
         server: Any
         if at:

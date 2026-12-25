@@ -7,6 +7,7 @@ from pathlib import Path
 import pytest
 
 from fake_ruc import FakeRuc, Running
+from ruc_score.client import campus
 from ruc_score.client.http import Http
 from ruc_score.config import _ENV_CHANNELS, Config, build_config
 from ruc_score.login import LoginService
@@ -25,6 +26,7 @@ def _isolated(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
             monkeypatch.delenv(name)
     monkeypatch.setenv("RUC_SCORE_HOME", str(tmp_path / "home"))
     monkeypatch.setenv("NO_PROXY", "127.0.0.1,localhost")
+    monkeypatch.setattr(campus, "PAGE", "http://127.0.0.1:9/")  # 没有连校园网
     # 假的学校网站只监听 IPv4。Windows 会先试 localhost 的 IPv6 地址，每次连接都要白等两秒
     monkeypatch.setattr("urllib3.util.connection.HAS_IPV6", False)
     monkeypatch.setattr(

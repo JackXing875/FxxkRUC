@@ -8,6 +8,7 @@ from typing import Any
 
 from jinja2 import Environment, PackageLoader
 
+from ruc_score.client import campus
 from ruc_score.client.courses import Section
 from ruc_score.diff import Change, FieldChange
 from ruc_score.grading import format_point, letter
@@ -158,6 +159,24 @@ def _about(section: Section) -> list[str]:
     return [f"{about}。"] if about else []
 
 
+# ---- 校园网 ----
+
+
+def traffic_low(usage: campus.Usage, limit: float) -> Compose:
+    left = f"还剩 {campus.size(usage.left)}" if usage.left else "用完了"
+    lines = [
+        "，".join(filter(None, [f"可用流量少于你设的 {limit:g} GB 了", usage.paid])) + "。",
+        f"{usage.spent}。",
+        f"套餐是「{usage.plan}」。" if usage.plan else "",
+    ]
+    return lambda _: _message(
+        f"校园网流量{left}",
+        [line for line in lines if line],
+        url=campus.PAGE,
+        action="打开校园网的自助页面",
+    )
+
+
 # ---- 测试 ----
 
 
@@ -291,6 +310,7 @@ def _message(
     markdown: str = "",
     url: str = "",
     urgent: bool = False,
+    action: str = "打开教务系统",
     image: bytes = b"",
     changes: list[dict[str, Any]] | None = None,
     facts: list[tuple[str, str]] | None = None,
@@ -306,7 +326,7 @@ def _message(
             changes=changes or [],
             facts=facts or [],
             url=url,
-            action="在微信中确认登录" if image else "打开教务系统",
+            action="在微信中确认登录" if image else action,
             has_qrcode=bool(image),
             sent_at=datetime.now(CHINA).strftime("%Y-%m-%d %H:%M"),
         ),

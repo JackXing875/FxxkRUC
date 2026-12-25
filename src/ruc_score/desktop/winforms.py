@@ -22,7 +22,7 @@ assert sys.platform == "win32"  # noqa: S101  类型检查会跳过别的系统
 
 import clr
 
-from ruc_score.desktop import win32
+from ruc_score.desktop import TIP, win32
 from ruc_score.desktop.memo import Memo
 from ruc_score.errors import ConfigError
 
@@ -194,12 +194,12 @@ class Ui:
 
     def status(self, *, news: bool, tip: str) -> None:
         self._tray.Icon = self._icons[news]
-        self._tray.Text = tip[:63]
+        self._tray.Text = tip[:TIP]
         self._tray.Visible = True
 
     def balloon(self, title: str, text: str) -> None:
         self._tray.Visible = True
-        self._tray.ShowBalloonTip(10_000, title[:63], text or " ", getattr(ToolTipIcon, "None"))
+        self._tray.ShowBalloonTip(10_000, title[:TIP], text or " ", getattr(ToolTipIcon, "None"))
 
     def open(self, url: str, profile: Path) -> None:
         """打开窗口，已经开着就放到最前面。没有 WebView2 就用浏览器。"""

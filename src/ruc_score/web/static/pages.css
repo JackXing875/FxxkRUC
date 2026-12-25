@@ -6,7 +6,8 @@
 .top h1:focus { outline: none; } /* 按钮消失后焦点落到这里，只是给读屏软件和 Tab 键一个起点 */
 .top .row { margin-top: 20px; }
 .totals { grid-area: 1 / 2 / span 2; padding: 22px 24px 16px; border: 1px solid var(--line-2); border-radius: 4px; }
-.totals:empty, .news:empty { display: none; }
+.totals:empty, .news:empty, .network:empty { display: none; }
+.network { margin-top: 22px; }
 .totals h2, .totals p { color: var(--ink-2); font-size: 14px; font-weight: 400; }
 .totals strong { display: block; font-size: 38px; line-height: 1.35; letter-spacing: -0.02em; }
 .totals dl { margin-top: 16px; border-top: 1px solid var(--line); padding-top: 10px; }
@@ -260,6 +261,7 @@ details > :not(summary) { margin: 0 16px 16px; }
 .qrcode + p { margin-bottom: 14px; text-align: center; }
 .problem:empty { display: none; }
 .problem { color: var(--accent); }
+.problem a { text-decoration: underline; text-underline-offset: 4px; }
 
 .gate { max-width: 400px; }
 .gate > p { margin: 6px 0 24px; color: var(--ink-2); font-size: 14px; }

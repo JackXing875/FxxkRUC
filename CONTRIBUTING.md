@@ -41,16 +41,17 @@ mypy
 
 | 位置 | 内容 |
 | --- | --- |
-| `src/ruc_score/client/` | 登录、查询和选课，和学校的网站打交道只在这里 |
+| `src/ruc_score/client/` | 登录、查询、选课和校园网流量，和学校的网站打交道只在这里 |
 | `src/ruc_score/models.py`、`grading.py` | 把学校返回的数据整理成课程、学期；绩点换算 |
 | `src/ruc_score/diff.py` | 比较两次成绩，得出变动 |
 | `src/ruc_score/monitor.py` | 什么时候查、失败了怎么办、登录过期怎么恢复 |
 | `src/ruc_score/picker.py`、`picks.py` | 自动选课：什么时候看名额、什么情况下提交；想选的班的清单 |
+| `src/ruc_score/traffic.py` | 校园网流量：多久看一次、什么时候提醒 |
 | `src/ruc_score/notify/`、`messages.py` | 通知渠道；通知的内容 |
 | `src/ruc_score/storage.py` | 加密的文件 |
 | `src/ruc_score/web/` | 面板。`static/` 里的文件由浏览器直接加载，没有构建步骤 |
 | `src/ruc_score/remote/` | 放到服务器上：连接、安装、搬数据，以及在服务器上运行的那一头。各个文件做什么，写在 `__init__.py` 里 |
-| `src/ruc_score/desktop/` | 桌面版的窗口和任务栏图标。窗口里显示的就是面板，所以界面只写一份 |
+| `src/ruc_score/desktop/` | 桌面版的窗口、任务栏图标和自动更新。窗口里显示的就是面板，所以界面只写一份 |
 | `packaging/` | 把桌面版打包成 Windows 安装程序 |
 
 ## 常见的改动
@@ -73,7 +74,7 @@ python packaging/build.py
 python packaging/smoke.py
 ```
 
-`build.py` 生成 `dist/RUC-Score-Setup.exe`，`smoke.py` 把安装、升级和卸载走一遍。改了 `pyproject.toml` 里的依赖，要重新锁定打包用的版本，命令写在 [packaging/requirements.in](packaging/requirements.in) 里；然后运行 `python packaging/server_lock.py`，服务器上装的也会换成同样的版本。
+`build.py` 生成 `dist/RUC-Score-Setup.exe`，`smoke.py` 把安装、升级、在程序里更新和卸载走一遍，电脑上已经装了 RUC-Score 时不运行。改了 `pyproject.toml` 里的依赖，要重新锁定打包用的版本，命令写在 [packaging/requirements.in](packaging/requirements.in) 里；然后运行 `python packaging/server_lock.py`，服务器上装的也会换成同样的版本。
 
 ## 几条原则
 
@@ -91,5 +92,7 @@ python packaging/smoke.py
 
 1. 修改 `src/ruc_score/__init__.py` 里的版本号，在 [CHANGELOG.md](CHANGELOG.md) 里写好这一版的内容。
 2. 推送同名的标签，例如 `v2.1.1`。[release.yml](.github/workflows/release.yml) 会打包桌面版和 Python 包，发布到 GitHub Releases。README 里的下载链接总是指向最新的一版，不用改。
+
+发布以后，装过的桌面版一天之内都会看到「更新」。它们靠的是 Release 里的 `RUC-Score-Setup.exe` 和 `RUC-Score-Setup.exe.sha256`，这两个文件不能少，也不能改名字。
 
 想同时发布到 PyPI，先做一次设置：在 PyPI 上把这个仓库添加为 Trusted Publisher（工作流填 `release.yml`，环境填 `pypi`），再在仓库的 Settings → Secrets and variables → Actions → Variables 里添加 `PUBLISH_TO_PYPI`，值为 `true`。

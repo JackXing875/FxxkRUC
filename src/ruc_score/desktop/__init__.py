@@ -26,6 +26,9 @@ from ruc_score.storage import claim, write_private
 from ruc_score.wake import wake
 from ruc_score.web.panel import Panel
 
+TIP = 63
+"""鼠标停在图标上时显示的字，还有通知的标题，Windows 最多收这么多个。"""
+
 log = logging.getLogger(__name__)
 
 
@@ -225,7 +228,10 @@ class App:
             "unsure": panel.server.plight if panel.server else "",
             "ok": f"{found}，在服务器上运行" if panel.away else found,
         }
-        return f"RUC-Score：{words[panel.standing()]}"
+        tip = f"RUC-Score：{words[panel.standing()]}"
+        left = panel.meter.left if panel.meter else ""
+        both = f"{tip}\n校园网可用流量 {left}"
+        return both if left and len(both) <= TIP else tip
 
 
 def _interface() -> Callable[[App], Ui]:

@@ -11,6 +11,7 @@ from datetime import datetime, timedelta
 from pathlib import Path
 
 from ruc_score.client import CourseCenter, RucClient, Session
+from ruc_score.client.campus import GB, Usage
 from ruc_score.client.courses import Category, Door, Listing, Round, Section
 from ruc_score.client.jw import JwClient
 from ruc_score.config import Config, MonitorConfig
@@ -18,7 +19,7 @@ from ruc_score.diff import Change, FieldChange
 from ruc_score.errors import LoginFailed
 from ruc_score.grading import point, summarize
 from ruc_score.login import LoginService, PendingPassword, PendingWeChat
-from ruc_score.models import Course, Rank, Snapshot, Student
+from ruc_score.models import CHINA, Course, Rank, Snapshot, Student
 from ruc_score.monitor import Monitor
 from ruc_score.storage import HistoryEntry, State, StateStore, generate_key
 
@@ -87,6 +88,12 @@ def demo_monitor() -> Iterator[Monitor]:
         monitor.store.save(state)
         monitor.login = DemoLogin(config, monitor.store, DemoClient(state.session))
         yield monitor
+
+
+def demo_traffic() -> Usage:
+    today = datetime.now(CHINA)
+    month = (today.replace(day=1) + timedelta(days=32)).replace(day=1, hour=0, minute=0, second=0)
+    return Usage(36.2 * GB, 0, 63.8 * GB, month.timestamp(), "每月免费 100 GB")
 
 
 class DemoLogin(LoginService):

@@ -2,7 +2,7 @@
 
 RUC-Score 用到的登录流程和接口，2026 年 12 月整理，全部来自官网页面自己的请求和公开的前端代码。学校随时可能调整，排查问题时先运行 `ruc-score doctor`，它会逐条验证这里的内容。
 
-代码在 [cas.py](../src/ruc_score/client/cas.py)（登录）、[jw.py](../src/ruc_score/client/jw.py)（查询）和 [courses.py](../src/ruc_score/client/courses.py)（选课）。
+代码在 [cas.py](../src/ruc_score/client/cas.py)（登录）、[jw.py](../src/ruc_score/client/jw.py)（查询）、[courses.py](../src/ruc_score/client/courses.py)（选课）和 [campus.py](../src/ruc_score/client/campus.py)（校园网流量）。
 
 ## 登录
 
@@ -22,8 +22,18 @@ RUC-Score 用到的登录流程和接口，2026 年 12 月整理，全部来自�
 
 | 请求 | 说明 |
 | --- | --- |
-| `GET /cas/generateQRCode?loginLT=…` | 二维码图片，有效期 180 秒。重新请求会顺延有效期 |
-| `POST /cas/analogLogin` | 每 2 秒查一次。空内容表示还在等；`success` 或 `refresh` 表示重新打开登录页即可完成登录；`userlimit` 表示这个微信号不能登录 |
+| `GET /cas/generateQRCode?loginLT=…` | 二维码图片，有效期 180 秒。重新请求就重新计时，已经过期的也会重新有效 |
+| `POST /cas/analogLogin` | 每 2 秒查一次，返回的内容见下表 |
+
+| `analogLogin` 返回 | 含义 |
+| --- | --- |
+| 空内容 | 还在等 |
+| `success`、`refresh` | 重新打开登录页就能完成登录 |
+| `expired` | 二维码过期了，重新请求一次图片就行 |
+| `userlimit` | 这个微信号不能登录 |
+| HTTP 401 | 学校已经不记得这个登录页了，要从头开始 |
+
+官网的页面每隔 175 秒重新请求一次图片，所以一直开着也不会过期。程序也这样做，推送出去的登录链接因此几小时内都能点。
 
 二维码的内容是一个普通链接，在微信里点开和扫码是一样的：
 
@@ -163,6 +173,23 @@ Referer: https://jw.ruc.edu.cn/Njw2017/index.html
 | `eywxt.query.stuExists.error` | 已经选过 | 去选课结果里核对 |
 
 错误码有几十种，完整的含义在 [jw.py](../src/ruc_score/client/jw.py) 的 `_MESSAGES` 里。没见过的按学校返回的文字判断，还是认不出来的，试 3 次就停。
+
+## 校园网流量
+
+自助页面 `go.ruc.edu.cn` 只在校园网里打得开，是深澜的产品。它不用登录，看请求来自哪个地址，就知道是哪个账号在上网。
+
+`GET /cgi-bin/rad_user_info?callback=…` 返回 JSONP。用到的字段：
+
+| 字段 | 含义 |
+| --- | --- |
+| `error` | `ok` 才有下面的内容，否则是这台电脑还没有登录校园网 |
+| `remain_bytes` | 页面上的「可用流量」，单位是字节，按 1000 进位。余额里的钱还能买的也算在内，`-999999` 是不限量 |
+| `package_remain_bytes` | 页面上的「流量账户」，也就是不用再花钱的那部分 |
+| `sum_bytes` | 这个月用了多少 |
+| `checkout_date` | 什么时候重新计算，单位是秒，有时是毫秒 |
+| `products_name` | 套餐的说明 |
+
+请求不能走代理，否则学校看到的是代理的地址。
 
 ## 绩点换算
 

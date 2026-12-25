@@ -75,6 +75,7 @@ export function openLogin(account, away, onDone) {
       h('p', null, clauses('用微信扫码，在手机上点确认。')),
       problem,
       h('p', { class: 'hint' }, '正在用手机看、扫不了码的，复制链接发到微信里点开，效果一样。'),
+      h('p', { class: 'hint' }, clauses('想少登录几次，可以改用密码：7 天之内断了，会自动恢复。')),
       h('div', { class: 'row' }, h('button', { type: 'button', onclick: () => copy(link, copied) }, '复制链接'), copied),
     );
     const poll = async () => {

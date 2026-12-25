@@ -20,7 +20,7 @@ from rich.markup import escape
 from rich.table import Table
 
 from ruc_score import __version__, autostart, logs, messages
-from ruc_score.client import Session
+from ruc_score.client import Session, campus
 from ruc_score.config import Config, default_home, load_config
 from ruc_score.errors import ConfigError, LoginRequired, RucScoreError
 from ruc_score.export import to_csv, to_json
@@ -338,6 +338,17 @@ def _status_rows(config: Config, state: State) -> list[tuple[str, str]]:
     rows.append(("通知渠道", channels or "未配置"))
     rows.append(("数据目录", str(config.home)))
     return rows
+
+
+@cli.command()
+def traffic() -> None:
+    """看看校园网还剩多少流量，电脑要连着校园网。"""
+    usage = campus.traffic()
+    left = "不限" if usage.left == float("inf") else f"还剩 {campus.size(usage.left)}"
+    console.print("，".join(filter(None, [f"可用流量{left}", usage.paid])))
+    console.print(usage.spent)
+    if usage.plan:
+        console.print(escape(usage.plan), style="dim")
 
 
 # ---- 面板 ----

@@ -12,6 +12,7 @@ from ruc_score.config import (
     LoginConfig,
     MonitorConfig,
     PrivacyConfig,
+    TrafficConfig,
     build_config,
     merge_channels,
     parse_toml,
@@ -25,7 +26,12 @@ HIDDEN = "••••••••"
 
 STALE = "设置已经在别处改过，请刷新页面后再试"
 
-_SECTIONS = {"monitor": MonitorConfig, "login": LoginConfig, "privacy": PrivacyConfig}
+_SECTIONS = {
+    "monitor": MonitorConfig,
+    "login": LoginConfig,
+    "privacy": PrivacyConfig,
+    "traffic": TrafficConfig,
+}
 
 
 def describe(config: Config) -> dict[str, Any]:
@@ -78,8 +84,10 @@ def unpack(config: Config, data: dict[str, Any]) -> Config:
     """换成从另一台机器搬来的设置。配置来自环境变量的话，还是以那里的为准。"""
     if config.read_only:
         return config
+    own = pack(config)
     channels = [channel for channel in data["notify"] if channel not in config.env_notify]
-    return _write(config, {name: data[name] for name in _SECTIONS}, channels)
+    # 那边的程序旧一些的话，会少几段，还用这边的
+    return _write(config, {name: data.get(name) or own[name] for name in _SECTIONS}, channels)
 
 
 def _write(config: Config, sections: dict[str, Any], channels: list[dict[str, Any]]) -> Config:
@@ -98,6 +106,7 @@ def _write(config: Config, sections: dict[str, Any], channels: list[dict[str, An
         monitor=fresh.monitor,
         login=fresh.login,
         privacy=fresh.privacy,
+        traffic=fresh.traffic,
         notify=merge_channels(fresh.notify, config.env_notify),
     )
 

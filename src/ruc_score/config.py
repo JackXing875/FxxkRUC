@@ -87,6 +87,16 @@ class PrivacyConfig:
 
 
 @dataclass
+class TrafficConfig:
+    remind_below: float = 5.0
+    """校园网的可用流量少于几 GB 时提醒，0 是不查也不提醒。"""
+
+    def __post_init__(self) -> None:
+        if self.remind_below < 0:
+            raise ConfigError("traffic.remind_below 不能小于 0，不需要提醒就写 0")
+
+
+@dataclass
 class WebConfig:
     host: str = "127.0.0.1"
     port: int = 8765
@@ -100,6 +110,7 @@ class Config:
     monitor: MonitorConfig = field(default_factory=MonitorConfig)
     login: LoginConfig = field(default_factory=LoginConfig)
     privacy: PrivacyConfig = field(default_factory=PrivacyConfig)
+    traffic: TrafficConfig = field(default_factory=TrafficConfig)
     web: WebConfig = field(default_factory=WebConfig)
     notify: list[dict[str, Any]] = field(default_factory=list)
     env_notify: list[dict[str, Any]] = field(default_factory=list)
@@ -180,6 +191,7 @@ def build_config(raw: dict[str, Any], home: Path) -> Config:
         "monitor": MonitorConfig,
         "login": LoginConfig,
         "privacy": PrivacyConfig,
+        "traffic": TrafficConfig,
         "web": WebConfig,
     }
     _reject_unknown(raw, [*sections, "notify"], "")

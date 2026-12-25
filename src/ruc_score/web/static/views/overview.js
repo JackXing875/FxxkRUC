@@ -13,6 +13,7 @@ export default function overview(root, actions) {
   root.append(top);
   const status = slot(top);
   const news = slot(top, { class: 'news' });
+  const network = slot(top, { class: 'sub network' });
   const totals = slot(top, { class: 'totals' });
   const notes = slot(root, { class: 'notes asides' });
   const courses = slot(root);
@@ -20,7 +21,7 @@ export default function overview(root, actions) {
   const log = slot(root, { class: 'log section' });
 
   return function render(state) {
-    const { account, demo, grades, history, monitor, scale, server } = state;
+    const { account, demo, grades, history, monitor, scale, server, traffic } = state;
     const lost = lostContact(server);
     const away = !lost && server?.phase === 'there';
     const changes = unseen(history);
@@ -32,11 +33,12 @@ export default function overview(root, actions) {
     // 日期也要比：过了零点，「16:42」得改成「昨天 16:42」
     const today = new Date().toDateString();
     news([changes, term?.name, today], () => changes.length > 0 && h('ol', null, changes.map((one) => newsItem(one, term))));
+    network([traffic], () => traffic?.left && !traffic.low && ['校园网可用流量\u00a0', link(traffic.page, traffic.left)]);
     totals([grades, before], () => grades?.courses.length > 0 && totalsCard(grades, before));
     const expired = account?.expires_at < Date.now() / 1000;
     const alone = away && monitor.channels === 1 && monitor.desktop;
     const both = server?.phase === 'left' && server.link === 'shared';
-    notes([account, expired, today, demo, alone, away, both, monitor.channels, monitor.undelivered, grades?.evaluation_pending], () => [
+    notes([account, expired, today, demo, alone, away, both, monitor.channels, monitor.undelivered, grades?.evaluation_pending, traffic], () => [
       account?.expiring && !lost && !needsLogin(account, monitor) && renewal(account, expired, away, actions),
       both && note('服务器上的也还在运行', '两边会互相挤掉登录，最好只留一边。', link('#/settings', '去处理')),
       grades?.evaluation_pending &&
@@ -45,6 +47,7 @@ export default function overview(root, actions) {
         note('有渠道没收到上次的通知', `${monitor.undelivered}。`, link('#/settings', '检查设置')),
       account && !demo && !monitor.channels &&
         note('还没设置通知', '出分只会显示在这里。', link('#/settings', '设置通知')),
+      traffic?.low && note(`校园网流量还剩 ${traffic.left}`, `${[traffic.paid, traffic.spent].filter(Boolean).join('，')}。`, link(traffic.page, '去看看')),
       alone && note('手机上收不到通知', '现在只在电脑上弹，电脑关着就收不到。', link('#/settings', '加一个渠道')),
       demo && note('这是演示', '数据都是虚构的，点「立即检查」看看出分时的样子。'),
     ]);
