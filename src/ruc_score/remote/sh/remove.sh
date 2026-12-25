@@ -50,7 +50,7 @@ if [ -e "$unit" ]; then
 fi
 # 不登录也运行的那个设置，是我们打开的就关掉。专用的用户没有别的用处
 if [ -e "$base/linger" ] || [ "$(id -un)" = ruc-score ]; then
-  loginctl disable-linger >&2 || true
+  timeout 5 loginctl disable-linger >&2 || true # 管权限的服务坏了的话，会等很久
 fi
 rm -rf "$base"
 # 最后才删钥匙：前面要是断了，下次还能进来接着删

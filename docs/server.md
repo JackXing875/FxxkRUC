@@ -75,7 +75,7 @@ sudo userdel -r ruc-score
 
 ```
 systemctl --user disable --now ruc-score
-rm -r ~/.local/share/ruc-score
+rm -r ~/.local/share/ruc-score ~/.config/systemd/user/ruc-score.service
 sed -i '/ RUC-Score-[0-9]*$/d' ~/.ssh/authorized_keys
 ```
 

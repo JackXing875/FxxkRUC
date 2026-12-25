@@ -13,10 +13,10 @@ if [ -d /run/systemd/system ]; then
 fi
 item space "$(df -Pk "$HOME" | awk 'NR == 2 { print int($4 / 1024) }')"
 item ready "$(ls "$HOME/.local/share/ruc-score/$build/ready" 2>/dev/null)" # 装过了就不用再占地方
-item sudo "$(sudo -n true 2>/dev/null && echo yes)"
-# 本人以前自己装的，和我们要装的会互相挤掉登录
-item existing "$(ls "$HOME/.config/systemd/user/ruc-score.service" 2>/dev/null)"
-[ ! -d "$HOME/.local/share/ruc-score" ] || item existing ""
+# 专用的用户肯定没有管理员权限，去试的话，服务器的日志里会记一条警告
+[ "$(id -un)" = ruc-score ] || item sudo "$(sudo -n true 2>/dev/null && echo yes)"
+# 本人以前自己装的，和我们要装的会互相挤掉登录。我们装的，从启动的命令上认得出来
+item existing "$(grep -L /.local/share/ruc-score/current/ "$HOME/.config/systemd/user/ruc-score.service" 2>/dev/null)"
 for tool in curl wget python3 tar gzip sha256sum loginctl; do
   item "$tool" "$(command -v "$tool")"
 done

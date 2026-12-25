@@ -4,7 +4,10 @@ from __future__ import annotations
 
 import io
 import json
+import os
 import re
+import subprocess
+import sys
 import tarfile
 from collections.abc import Callable
 from pathlib import Path
@@ -15,7 +18,7 @@ import tomlkit
 
 from ruc_score import __version__
 from ruc_score.errors import ServerError
-from ruc_score.remote import MARK, deploy
+from ruc_score.remote import MARK, agent, deploy
 from ruc_score.remote.deploy import Machine
 from ruc_score.remote.ssh import Address, Done, Key, LoginRefused
 
@@ -90,6 +93,30 @@ def test_suitable_servers() -> None:
 def test_unsuitable_servers(changes: dict[str, str], problem: str) -> None:
     with pytest.raises(deploy.Refused, match=problem):  # 连得上，和连不上不是一回事
         deploy.examine(probe(**changes))
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="要在 Linux 上运行脚本")
+@pytest.mark.parametrize(
+    ("unit", "found"),
+    [
+        ("", False),
+        ("[Service]\nExecStart=/home/me/.local/bin/ruc-score web --no-browser\n", True),
+        (agent.UNIT_TEXT, False),
+    ],
+)
+def test_copy_that_the_user_installed(unit: str, found: bool, tmp_path: Path) -> None:
+    """本人自己装的那份要先停掉。我们装的不算，哪怕手动删的时候落下了这个文件。"""
+    path = tmp_path / ".config/systemd/user/ruc-score.service"
+    path.parent.mkdir(parents=True)
+    if unit:
+        path.write_text(unit, encoding="utf-8")
+    script = (ROOT / "src/ruc_score/remote/sh/probe.sh").read_bytes()
+    env = {**os.environ, "HOME": str(tmp_path)}
+    done = subprocess.run(["sh", "-s", "--", "x"], input=script, env=env, stdout=subprocess.PIPE)
+    lines = done.stdout.decode().splitlines()
+    assert done.returncode == 0
+    assert "system=Linux" in lines or sys.platform != "linux"
+    assert (f"existing={path}" in lines) == found
 
 
 @pytest.fixture
