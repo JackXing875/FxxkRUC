@@ -194,6 +194,10 @@ class SealedStore(Generic[T]):
             except (KeyError, TypeError, ValueError) as exc:
                 raise StateError(f"{self.path.name} 的内容无法识别：{exc!r}") from exc
 
+    def clear(self) -> None:
+        with self._exclusive():
+            delete(self.path)
+
     def save(self, content: T) -> None:
         data = json.dumps(content.to_dict(), ensure_ascii=False, separators=(",", ":"))
         with self._exclusive():

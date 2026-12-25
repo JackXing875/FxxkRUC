@@ -17,6 +17,9 @@ state.enc
 picks.enc
 homework.enc
 timetable.enc
+campus.enc
+campus.enc.lock
+campus.auth.lock
 key
 
 # 编辑器与系统

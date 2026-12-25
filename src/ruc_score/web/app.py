@@ -319,6 +319,27 @@ def create_app(panel: Panel) -> Flask:
 
     # ---- 设置 ----
 
+    @app.post("/api/campus/check")
+    def check_campus() -> Response | tuple[Response, int]:
+        if not panel.meter or not panel.meter.access:
+            return _error("这里不能检测本机校园网", 403)
+        panel.meter.detect()
+        return jsonify(ok=True)
+
+    @app.route("/api/campus", methods=["PUT", "DELETE"])
+    def campus_credentials() -> Response | tuple[Response, int]:
+        meter = panel.meter
+        if not meter or not meter.access:
+            return _error("演示和托管服务不保存校园网账号", 403)
+        if not request.is_secure and (
+            request.remote_addr not in LOCAL_HOSTS
+            or urlsplit(f"//{request.host}").hostname not in LOCAL_HOSTS
+        ):
+            return _error("请在本机面板或受信任的 HTTPS 连接中操作", 403)
+        meter.access.configure(None if request.method == "DELETE" else _body())
+        meter.hurry()
+        return jsonify(meter.access.view())
+
     @app.get("/api/settings")
     def settings() -> Response:
         return jsonify(panel.settings())

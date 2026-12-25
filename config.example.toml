@@ -21,7 +21,7 @@ wait_minutes = 10             # 只用于 GitHub Actions：推送登录链接后
 detail = "full"               # 通知里写多少：full 含分数，course 只写课程名，minimal 只说有更新
 
 [traffic]
-remind_below = 5              # 校园网的可用流量少于几 GB 时提醒，写 0 就不查。电脑连着校园网才查得到
+remind_below = 5              # 校园网可用流量少于几 GB 时提醒，写 0 关闭提醒。自动登录在本机面板单独设置
 
 [web]
 host = "127.0.0.1"            # 改成 "0.0.0.0" 后，其他设备也能打开面板

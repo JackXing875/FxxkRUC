@@ -2,7 +2,7 @@
 
 RUC-Score 用到的登录流程和接口，2026 年 12 月整理，全部来自官网页面自己的请求和公开的前端代码。学校随时可能调整，排查问题时先运行 `ruc-score doctor`，它会逐条验证这里的内容。
 
-代码在 [cas.py](../src/ruc_score/client/cas.py)（登录）、[jw.py](../src/ruc_score/client/jw.py)（查询）、[courses.py](../src/ruc_score/client/courses.py)（选课）和 [campus.py](../src/ruc_score/client/campus.py)（校园网流量）。
+代码在 [cas.py](../src/ruc_score/client/cas.py)（登录）、[jw.py](../src/ruc_score/client/jw.py)（查询）、[courses.py](../src/ruc_score/client/courses.py)（选课）和 [campus.py](../src/ruc_score/client/campus.py)（校园网认证和流量）。
 
 ## 登录
 
@@ -203,20 +203,29 @@ Referer: https://jw.ruc.edu.cn/Njw2017/index.html
 
 ## 校园网流量
 
-自助页面 `go.ruc.edu.cn` 只在校园网里打得开，是深澜的产品。它不用登录，看请求来自哪个地址，就知道是哪个账号在上网。
+[登录页](https://go.ruc.edu.cn/srun_portal_pc?ac_id=1&theme=ruc)和[成功页](https://go.ruc.edu.cn/srun_portal_success?ac_id=1&theme=ruc)使用深澜 SRun。在同一条已认证连接上实测，两页的 `CONFIG.online` 分别为 false 和 true。是否在线要查自助接口。
 
 `GET /cgi-bin/rad_user_info?callback=…` 返回 JSONP。用到的字段：
 
 | 字段 | 含义 |
 | --- | --- |
-| `error` | `ok` 才有下面的内容，否则是这台电脑还没有登录校园网 |
+| `error` | `ok` 才读取流量。只有 `not_online_error` 触发重连判断，网络异常或其他错误不代表未认证 |
+| `user_name` | 自动登录后核对是不是本人，只在本机比较 |
 | `remain_bytes` | 页面上的「可用流量」，单位是字节，按 1000 进位。余额里的钱还能买的也算在内，`-999999` 是不限量 |
 | `package_remain_bytes` | 页面上的「流量账户」，也就是不用再花钱的那部分 |
 | `sum_bytes` | 这个月用了多少 |
 | `checkout_date` | 什么时候重新计算，单位是秒，有时是毫秒 |
 | `products_name` | 套餐的说明 |
 
-请求不能走代理，否则学校看到的是代理的地址。
+### 本机重连
+
+学校的 [main.js](https://go.ruc.edu.cn/static/themes/ruc/js/main.js) 在启动时读取「保持登录状态」保存的信息，走账号登录流程。[Portal.js](https://go.ruc.edu.cn/static/themes/ruc/js/Portal.js) 负责请求挑战、提交和跳转。程序采用同样的账号认证请求格式，凭据由本机加密存储管理，不读取或写入浏览器的记住密码 Cookie。
+
+1. 从登录页读取当前连接的地址，核对本机网卡。所有请求使用固定 HTTPS 来源，不使用系统代理，不跟随重定向。
+2. 调用 `get_challenge`，核对返回的客户端地址和一次性挑战。提交前再次确认仍然离线。
+3. 先记录此次尝试，再向 `srun_portal` 提交一次。用新的无 Cookie 会话查询 `rad_user_info`，匹配账号并成功解析流量才算恢复。遇到其他账号不发下线请求。
+
+在线查询、登录页地址和挑战响应已在校园网上做只读核验。使用虚构账号和模拟响应在离线浏览器中运行校方脚本，核对两组提交参数。拒绝、超时和登录后状态变化通过[本地模拟门户测试](../tests/test_campus_auth.py)覆盖，未使用真实密码进行断线重连测试。
 
 ## 绩点换算
 

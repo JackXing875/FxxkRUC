@@ -194,6 +194,11 @@ polyline.running { stroke: var(--mute); }
 .report .failed i, .report .todo i { color: var(--accent); }
 .report + button { margin-top: 12px; }
 
+.campus-form { display: grid; gap: 16px; max-width: 640px; }
+.campus-form .fields { grid-template-columns: repeat(auto-fit, minmax(min(100%, 220px), 1fr)); }
+.campus-form .checks input { flex: none; }
+.campus-status p { margin-top: 6px; }
+
 .channels:empty { display: none; }
 details { border: 1px solid var(--line-2); border-radius: 4px; }
 details + details { margin-top: 10px; }
