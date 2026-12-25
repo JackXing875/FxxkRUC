@@ -14,7 +14,7 @@ if [ -z "$notes" ]; then
   exit 1
 fi
 cat <<'EOF'
-Windows 上请下载 **RUC-Score-Setup.exe**，双击安装。系统拦下来的话，点「更多信息」，再点「仍要运行」，原因见[安装说明](https://github.com/JackXing875/FxxkRUC#安装)。装过旧版的直接安装，成绩和设置都会保留。
+Windows 上请下载 **RUC-Score-Setup.exe**，双击安装。系统拦下来的话，点「更多信息」，再点「仍要运行」，原因见[安装说明](https://github.com/JackXing875/FxxkRUC#安装)。装过旧版的，在程序里点「更新」（2.4.0 起才有），或者直接安装，成绩和设置都会保留。
 
 EOF
 echo "$notes"
