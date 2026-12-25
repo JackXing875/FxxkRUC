@@ -16,6 +16,7 @@ from __future__ import annotations
 import contextlib
 import io
 import os
+import re
 import tarfile
 import time
 from collections.abc import Callable, Iterator
@@ -81,11 +82,19 @@ def admin(ruc: FakeRuc) -> Iterator[Admin]:
     admin.sh(f"mkdir -p /etc/environment.d; printf '{lines}' | tee -a /etc/environment >{mark}")
     yield admin
     admin.sh(f"rm {mark}; sed -i '/:{port}/d' /etc/environment")
-    admin.sh("loginctl terminate-user ruc-score || true; loginctl disable-linger ruc-score || true")
-    admin.sh(
-        "sleep 1; pkill -KILL -u ruc-score || true; sleep 1; userdel --remove ruc-score || true"
-    )
+    if admin.sh("id ruc-score 2>/dev/null || true"):
+        admin.sh(_by_hand())
+    left = admin.sh("getent passwd ruc-score || true; ls -d /home/ruc-score 2>/dev/null || true")
+    assert left == "", "照说明书做，应该什么也不剩"
     connection.close()
+
+
+def _by_hand() -> str:
+    """说明书里教人直接在服务器上停掉的那几行。测试完就用它收拾，正好看看管不管用。"""
+    guide = (Path(__file__).parents[1] / "docs/server.md").read_text(encoding="utf-8")
+    found = re.search(r"```\n(sudo loginctl disable-linger .*?)```", guide, re.S)
+    assert found
+    return found[1].replace("sudo ", "")
 
 
 class Computer:
@@ -160,13 +169,12 @@ def test_from_start_to_end(
         computer.do("check")
         until(lambda: _score(computer, "操作系统") == "88", 30)
 
-        # 更新到一个起不来的版本，会换回原来的
+        # 电脑上换成一个在服务器上起不来的版本：会换回原来的，照常运行
+        computer.turn_off()
         with monkeypatch.context() as patch:
             broken = _broken_package()
             patch.setattr(deploy, "package", lambda: broken)
-            assert computer.panel.server
-            computer.panel.server.link = "connecting"
-            computer.do("server/retry")
+            computer.turn_on()
             until(lambda: computer.where() == "there older", 200)
             assert (
                 "没能更新：新版本没能启动，已经换回原来的"
