@@ -252,6 +252,7 @@ def create_app(panel: Panel) -> Flask:
             "back": server.bring_back,
             "stay": server.stay,
             "give-up": server.give_up,
+            "remove": server.remove_anyway,
             "forget": server.forget,
         }
         if action not in actions:

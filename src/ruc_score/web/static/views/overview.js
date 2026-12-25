@@ -35,8 +35,10 @@ export default function overview(root, actions) {
     totals([grades, before], () => grades?.courses.length > 0 && totalsCard(grades, before));
     const expired = account?.expires_at < Date.now() / 1000;
     const alone = away && monitor.channels === 1 && monitor.desktop;
-    notes([account, expired, today, demo, alone, away, monitor.channels, monitor.undelivered, grades?.evaluation_pending], () => [
+    const both = server?.phase === 'left' && server.link === 'shared';
+    notes([account, expired, today, demo, alone, away, both, monitor.channels, monitor.undelivered, grades?.evaluation_pending], () => [
       account?.expiring && !lost && !needsLogin(account, monitor) && renewal(account, expired, away, actions),
+      both && note('服务器上的也还在运行', '两边会互相挤掉登录，最好只留一边。', link('#/settings', '去处理')),
       grades?.evaluation_pending &&
         note('有课没评教', '成绩被教务系统藏起来了。', link(SCORE_PAGE, '去评教')),
       monitor.undelivered &&

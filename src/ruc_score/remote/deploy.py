@@ -128,14 +128,22 @@ def install(connection: Connection, machine: Machine, report: Report) -> None:
     _insist(done, "没能装上程序")
 
 
-def remove(connection: Connection, move: str, key: Key) -> bool:
+def remove(connection: Connection, move: str, key: Key, *, everyone: bool = False) -> bool:
     """停下来，全部删掉，这台电脑的钥匙也不能再登录。
 
-    别的电脑搬来的，或者别的电脑也连着的，就不动它，只收回钥匙。后一种情况返回 ``True``。
+    别的电脑也连着的，要本人说了 ``everyone`` 才删，不然抛出 :class:`Shared`。
+    从别的电脑搬来的不会动，只收回钥匙；它要是还在运行，就返回 ``False``。
     """
-    done = _script(connection, "remove.sh", move, key.line, key.fingerprint)
+    also = "everyone" if everyone else ""
+    done = _script(connection, "remove.sh", move, key.line, key.fingerprint, also)
     _insist(done, "没能删掉服务器上的程序")
-    return "shared" in done.output.splitlines()
+    said = done.output.splitlines()
+    if "shared" in said:
+        raise Shared(
+            "服务器上的没有删，还在运行，因为最近一周里另一台电脑也连过它（重装以前的这台也算）。"
+            "两边都运行会互相挤掉登录，也可能各选各的课，最好只留一边"
+        )
+    return "another" not in said
 
 
 def ask(
@@ -145,7 +153,8 @@ def ask(
     python = f"{BASE}/{build or 'current'}/bin/python"
     data = json.dumps(order or {}).encode()
     module = ("-I", "-m", "ruc_score.remote.agent")  # -I：那个目录里别的 .py 文件不算数
-    done = connection.run(python, *module, command, data=data, timeout=240)
+    limit = 60 if command == "status" else 240  # 别的可能要等查分停下，或者等新的启动
+    done = connection.run(python, *module, command, data=data, timeout=limit)
     try:
         answer: dict[str, Any] = json.loads(done.output.rpartition(f"{MARK}\n")[2])
     except ValueError:
@@ -163,6 +172,10 @@ class Refused(ServerError):
 
 class Taken(ServerError):
     """查分和选课已经由另一台电脑接手了。"""
+
+
+class Shared(ServerError):
+    """另一台电脑也连着服务器上的这一份，所以没有删。"""
 
 
 class NotInstalled(ServerError):

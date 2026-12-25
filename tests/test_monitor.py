@@ -615,33 +615,41 @@ def test_unknown_data_format_does_not_leak_or_crash(
     assert "92" not in result.message
 
 
-def test_night_only_keeps_the_login_alive(ruc: FakeRuc, ready: Monitor, clock: Clock) -> None:
-    before = ruc.count("findKccjList")
-    clock.forward(3600)
+def due_for_renewal(monitor: Monitor) -> None:
+    """上次续期是很久以前的事了，这次用登录态就会续期。"""
+    with monitor.store.update() as state:
+        assert state.session
+        state.session.renewed_at = 0.0
+
+
+def test_night_only_keeps_the_login_alive(ruc: FakeRuc, ready: Monitor) -> None:
+    due_for_renewal(ready)
+    before, renewed = ruc.count("findKccjList"), ruc.count("renew")
     assert ready.keep_alive().status is Status.IDLE
-    assert ruc.count("renew") == 1
+    assert ruc.count("renew") == renewed + 1
     assert ruc.count("findKccjList") == before
 
 
 @pytest.mark.parametrize("silently", [False, True])
 def test_new_token_is_kept_at_once(
-    silently: bool, ruc: FakeRuc, ready: Monitor, clock: Clock, monkeypatch: pytest.MonkeyPatch
+    silently: bool, ruc: FakeRuc, ready: Monitor, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """换了新的，旧的马上就作废。查到一半程序被停掉的话，新的也不能丢。"""
+    due_for_renewal(ready)
+    before = ready.store.load().session
     kept: list[bool] = []
 
     def fetch(client: RucClient, _: State) -> None:
         client.ensure()
         session = ready.store.load().session
+        assert before and client.jw.token != before.token
         kept.append(session is not None and session.token == client.jw.token)
         raise NetworkError("学校的网站没有回应")
 
     monkeypatch.setattr(ready, "_fetch", fetch)
-    clock.forward(3600)
     if silently:
         ruc.tokens.clear()
     ready.check()
-    assert ruc.count("renew") == 1
     assert kept == [True]
 
 

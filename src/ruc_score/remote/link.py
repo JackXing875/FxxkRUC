@@ -74,9 +74,9 @@ class Link:
         order |= {"move": self._move, "who": self._key.fingerprint}
         return deploy.ask(self.connection(), command, order, build=build)
 
-    def remove(self, connection: Connection) -> bool:
+    def remove(self, connection: Connection, *, everyone: bool = False) -> bool:
         """把那边的删掉，以后也不再登录，见 :func:`deploy.remove`。"""
-        return deploy.remove(connection, self._move, self._key)
+        return deploy.remove(connection, self._move, self._key, everyone=everyone)
 
     def ask(self, method: str, target: str, body: bytes = b"", *, timeout: float = 15) -> Reply:
         """访问那边的面板。没有等到回答就不再重发，因为那边可能已经照做了。"""

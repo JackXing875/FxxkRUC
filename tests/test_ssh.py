@@ -9,6 +9,7 @@ import asyncio
 import logging
 import socket
 import threading
+import time
 from collections.abc import Iterator
 from pathlib import Path
 from typing import Any
@@ -280,6 +281,14 @@ def test_known_from_other_software(sshd: Sshd, tmp_path: Path) -> None:
     assert met(Address("127.0.0.2", sshd.address.port, "root"), sshd.key, hosts) == "never"
 
 
+def test_only_met_on_another_port(sshd: Sshd, tmp_path: Path) -> None:
+    """以前连的是同一个地址的 22 端口，后面可能是另一台机器，例如实验室的网关。"""
+    hosts = tmp_path / "known_hosts"
+    for key, expected in ((Key.generate(), "never"), (sshd.key, "same")):
+        hosts.write_text(f"127.0.0.1 {' '.join(key.line.split()[:2])}\n", encoding="utf-8")
+        assert met(sshd.address, sshd.key, hosts) == expected
+
+
 # ---- 运行命令 ----
 
 
@@ -313,6 +322,22 @@ def test_command_that_never_ends(connection: Connection) -> None:
     with pytest.raises(ServerError, match="太久没有回应"):
         connection.run("hang", timeout=0.2)
     assert connection.run("cat", data=b"x").raw == b"x", "别的命令不受影响"
+
+
+def test_server_that_does_not_let_go(
+    connection: Connection, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """OpenSSH 要等命令结束了才关上。命令卡住的时候，时限也要管用。"""
+
+    async def never(_: object) -> None:
+        await asyncio.sleep(30)
+
+    monkeypatch.setattr(asyncssh.SSHClientProcess, "wait_closed", never)
+    monkeypatch.setattr(ssh, "PARTING_SECONDS", 0.1, raising=False)
+    started = time.monotonic()
+    with pytest.raises(ServerError, match="太久没有回应"):
+        connection.run("hang", timeout=0.2)
+    assert time.monotonic() - started < 5
 
 
 def test_does_not_swallow_everything(

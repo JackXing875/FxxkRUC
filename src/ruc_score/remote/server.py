@@ -49,35 +49,50 @@ NOTES_AT_ONCE = 5
 """一次最多弹几条那边来的通知。"""
 
 LinkState = Literal[
-    "connecting", "ok", "lost", "gone", "refused", "taken", "updating", "older", "newer"
+    "connecting",
+    "ok",
+    "lost",
+    "down",
+    "gone",
+    "refused",
+    "taken",
+    "shared",
+    "updating",
+    "older",
+    "newer",
 ]
 """
-``lost``      连不上，或者那边的程序没能启动，还在不停地试
+``lost``      连不上，还在不停地试
+``down``      连得上，但那边的程序没能启动，还在不停地试
 ``gone``      那边没有我们的程序了，肯定没有在运行
 ``refused``   不让登录了，不知道里面怎么样
 ``taken``     已经由另一台电脑接手了
+``shared``    这边已经接着运行了，那边的还没有停，因为另一台电脑也连着它
 ``updating``  正在把那边更新到这台电脑上的版本
 ``older``     没能更新，那边还是旧版本在运行
 ``newer``     那边的版本更新，要先更新这台电脑上的
 """
 
 
-SHUT_OUT = {
+CONNECTING = "正在连接服务器"
+STARTING = "正在启动服务器上的程序"
+PLIGHT = {
+    "connecting": CONNECTING,
+    "lost": "连不上服务器",
+    "down": "服务器上没有在运行",
     "gone": "服务器上没有在查分了",
     "refused": "登录不了服务器",
     "taken": "已经由另一台电脑接手",
-}
-PLIGHT = {
-    **SHUT_OUT,
-    "connecting": "正在连接服务器",
+    "shared": "服务器上的也还在运行",
     "updating": "正在更新服务器上的程序",
-    "lost": "连不上服务器",
     "older": "服务器上还是旧版本",
     "newer": "服务器上已经是新版本",
 }
-CONNECTING = "正在连接服务器"
-SHARED = (
-    "服务器上的没有删，还在运行，因为另一台电脑也连着它。两边都运行会互相挤掉登录，最好只留一边"
+CHANGED = "情况已经变了，请看看页面上现在的内容"
+HALFWAY = "正搬到一半，两边可能都没有在运行"
+ANOTHER = (
+    "服务器上现在运行的，是从另一台电脑搬来的，没有动它。"
+    "两边都运行会互相挤掉登录，也可能各选各的课，最好只留一边"
 )
 
 
@@ -123,7 +138,8 @@ class Server:
         self._stopping = Event()
         self._failures = 0
         self._lost_at = 0.0
-        self._alarmed = False
+        self._warned = ""
+        """已经弹过通知，说现在是什么情况。"""
         self._copy_at = 0.0
         self._checked_at: float | None = None
         self._shown: set[tuple[float, str]] = set()
@@ -192,8 +208,11 @@ class Server:
     def plight(self) -> str:
         """现在看不到那边的情况，或者那边没有在运行的话，是怎么回事。没事就是空的。"""
         phase = self.place.phase if self.place else "left"
-        moving = {"moving": "正在搬到服务器上", "leaving": "正在搬回这台电脑", "left": ""}
-        return moving[phase] if phase in moving else PLIGHT.get(self.link, "")
+        if phase in {"moving", "leaving"} and self.link != "taken":
+            if self.link in {"lost", "gone", "refused"}:
+                return HALFWAY
+            return "正在搬到服务器上" if phase == "moving" else "正在搬回这台电脑"
+        return "" if phase == "left" else PLIGHT.get(self.link, "")
 
     def latest(self) -> dict[str, Any] | None:
         """服务器上的面板现在显示的内容。连不上就是 ``None``。"""
@@ -309,6 +328,15 @@ class Server:
             self._pause_picks()
         self._here.resume()
 
+    def remove_anyway(self) -> None:
+        """这边已经接着运行了，另一台电脑还连着服务器上的，本人要把它也停掉。"""
+        with self._changing:
+            if self.place is None or self.place.phase != "left":
+                raise ServerError(CHANGED)
+            self.place = replace(self.place, everyone=True).save(self._home)
+            self.doing = CONNECTING
+        self._wake.set()
+
     def forget(self) -> None:
         """那边的程序不用管了：服务器已经退掉，或者重装过了。"""
         with self._changing:
@@ -320,8 +348,9 @@ class Server:
     def _turn_to(self, phase: Phase, *before: Phase) -> None:
         with self._changing:
             if self.place is None or self.place.phase not in before:
-                raise ServerError("情况已经变了，请看看页面上现在的内容")
+                raise ServerError(CHANGED)
             self.place = self.place.turn(phase, self._home)
+            self.doing = CONNECTING
         self._wake.set()
 
     def _pause_picks(self) -> None:
@@ -331,7 +360,10 @@ class Server:
                 picks.on = False
                 picks.log(time.time(), "清单", "从服务器搬回来，先停着。核对一下再点「开始」")
 
-    # ---- 装好以后，由 Setup 调用 ----
+    # ---- 由 Setup 调用 ----
+
+    def tell(self, title: str, text: str) -> None:
+        _present(title, f"{text.rstrip('。')}。点这里看看。")
 
     def move(self, place: Place) -> None:
         """这台电脑上停下，换到服务器上运行。"""
@@ -358,15 +390,18 @@ class Server:
         self._link = Link(place, self.config)
         self._unfit.clear()
         self.link, self.problem, self.doing = "connecting", "", ""
-        self._failures, self._lost_at, self._alarmed = 0, 0.0, False
+        self._failures, self._lost_at, self._warned = 0, 0.0, ""
         self._copy_at, self._latest, self._checked_at = 0.0, None, None
         self.last_result = None
         Thread(target=self._run, args=(self._link,), name="server", daemon=True).start()
 
     def _run(self, link: Link) -> None:
-        while link is self._link and self.place and not self._stopping.is_set():
+        while not self._stopping.is_set():
             self._wake.clear()
-            wait = self._turn(link, self.place)
+            place = self.place
+            if link is not self._link or place is None:
+                break
+            wait = self._turn(link, place)
             before = time.time()
             nap(lambda until=before + wait: until, self._wake, time.time)  # type: ignore[misc]
             if time.time() - before > wait + 60:  # 电脑刚睡醒，原来的连接多半已经没用了
@@ -379,23 +414,35 @@ class Server:
             self.doing = CONNECTING
         try:
             wait = self._step(link, place)
-        except _Mismatch as exc:
-            self.link, self.problem = exc.link, str(exc)
-            with self._still(place) as still:
-                if still and place.phase == "leaving":  # 数据可能对不上，先不搬
-                    self.place = place.turn("there", self._home)
-            wait = SELDOM_SECONDS
-        except (deploy.NotInstalled, deploy.Taken, LoginRefused, Unfamiliar) as exc:
-            wait = self._shut_out(place, exc)
         except Exception as exc:
-            if not isinstance(exc, RucScoreError):
-                log.error("和服务器打交道时发生意外", exc_info=exc)
-            if not isinstance(exc, deploy.Refused):
-                link.drop()
-            wait = self._lost(place, str(exc) or type(exc).__name__)
+            wait = self._failed(link, place, exc)
         self.doing = ""
         self._here.changed()
         return wait
+
+    def _failed(self, link: Link, place: Place, exc: Exception) -> float:
+        """这一步没有做成。看看是怎么回事，返回过多少秒再来。"""
+        if not isinstance(exc, RucScoreError):
+            log.error("和服务器打交道时发生意外", exc_info=exc)
+        if not isinstance(exc, _ANSWERED):
+            link.drop()
+        if self.place is None or self.place.phase != place.phase:  # 本人刚点了别的，以本人的为准
+            return 0
+        if isinstance(exc, deploy.NotInstalled | deploy.Taken | LoginRefused | Unfamiliar):
+            return self._shut_out(place, exc)
+        if isinstance(exc, deploy.Shared):
+            self.link, self.problem = "shared", str(exc)
+            self._warn(PLIGHT["shared"], str(exc))
+            return SELDOM_SECONDS
+        if isinstance(exc, _Mismatch):
+            self.link, self.problem = exc.link, str(exc)
+            if place.phase == "there":
+                return SELDOM_SECONDS
+            with self._still(place) as still:
+                if still:  # 数据可能对不上，先不搬
+                    self.place = place.turn("there", self._home)
+            return 0
+        return self._lost(place, str(exc) or type(exc).__name__, down=isinstance(exc, _Down))
 
     def _step(self, link: Link, place: Place) -> float:
         if place.phase == "there":
@@ -418,6 +465,12 @@ class Server:
         with self._changing:
             yield self.place is place
 
+    def _insist_wanted(self, place: Place) -> None:
+        """要让那边开始运行之前看一眼。本人刚说了不等它，这边已经在运行，就不能再让它开始。"""
+        with self._still(place) as still:
+            if not still:
+                raise ServerError(CHANGED)
+
     def _arrive(self, link: Link, place: Place) -> None:
         """搬过去。断在中间的话，从头再来一次也不要紧。"""
         connection, build = link.connection(), deploy.package()[0]
@@ -426,7 +479,8 @@ class Server:
         self.doing = "正在把记录搬过去"
         deploy.install(connection, deploy.examine(connection), self._say)
         data = carry.pack(self.config, login=True, password=place.with_password)
-        self.doing = "正在启动服务器上的程序"
+        self._insist_wanted(place)
+        self.doing = STARTING
         try:
             link.do("begin", build, data=data, over=place.over)
         except deploy.Refused as exc:  # 确定那边没有在运行，这边才能接着运行
@@ -440,7 +494,9 @@ class Server:
 
     def _return(self, link: Link, place: Place) -> None:
         self.doing = "正在停下服务器上的程序"
-        self._insist_not_newer(link.do("status")["version"])
+        theirs = link.do("status")["version"]
+        if _newer(theirs):
+            raise _Mismatch("newer", theirs)
         data = link.do("stop")["data"]
         self.doing = "正在把记录搬回来"
         with self._still(place) as still:
@@ -461,11 +517,12 @@ class Server:
         if noted is None:
             return
         try:
-            shared = link.remove(connection)
+            ours = link.remove(connection, everyone=place.everyone)
         except deploy.Refused:  # 没有删成，已经说明了原因
             self._note(noted, removing=False)
             raise
-        self._end(noted, SHARED if shared else problem)
+        both = not ours and place.phase == "left" and not place.stopped
+        self._end(noted, ANOTHER if both else problem)
 
     def _end(self, place: Place, problem: str = "") -> None:
         """那边没有要管的了，以后只在这台电脑上运行。"""
@@ -475,6 +532,9 @@ class Server:
                 self.place, self.problem = None, problem
         if still and place.away:
             self._here.resume()
+        if still and problem:  # 本人多半已经去做别的了，还以为都办好了
+            title = "还在这台电脑上运行" if place.away else PLIGHT["shared"]
+            self._warn(title, problem)
 
     def _note(self, place: Place, *, removing: bool) -> Place | None:
         """在记录里添一笔，返回新的。本人刚点了别的，就以本人的为准，返回 ``None``。"""
@@ -490,36 +550,49 @@ class Server:
         try:
             reply = link.ask("GET", "/api/state")
         except NotRunning:
-            self.doing = "正在启动服务器上的程序"
-            link.do("start")
+            self._start(link, place)
             reply = link.ask("GET", "/api/state")
         self._take(reply)
         self._copy(link, place)
         busy = self._latest and self._latest["monitor"]["activity"] == "checking"
         return 2 if busy else FOLLOW_SECONDS
 
+    def _start(self, link: Link, place: Place) -> None:
+        """那边没有在运行的话，让它运行。"""
+        self._insist_wanted(place)
+        self.doing = STARTING
+        try:
+            link.do("start")
+        except deploy.Refused as exc:
+            raise _Down(str(exc)) from None
+
     def _copy(self, link: Link, place: Place) -> None:
         """隔一阵，在这台电脑上留一份底。"""
         if time.time() - self._copy_at < COPY_SECONDS:
             return
-        data = link.do("export")["data"]
-        with self._still(place) as still:
-            if still:
-                self._here.mirror(carry.unpack(self.config, data))
+        try:
+            data = link.do("export")["data"]
+        except deploy.Refused as exc:  # 那边照常在运行，过一阵再留
+            log.warning("没能在这台电脑上留一份底：%s", exc)
+        else:
+            with self._still(place) as still:
+                if still:
+                    self._here.mirror(carry.unpack(self.config, data))
         self._copy_at = time.time()
 
     def _same_version(self, link: Link, place: Place) -> None:
         """两边的程序要一样，页面才对得上。那边旧了就更新它。"""
         there, build = link.do("status"), deploy.package()[0]
-        self._insist_not_newer(there["version"])
         if there["build"] == build:
             return
+        if _newer(there["version"]):
+            self._start(link, place)  # 换不了版本，那边的也要接着运行
+            raise _Mismatch("newer", there["version"])
         problem = self._unfit.get(there["build"]) or self._update(link, there["build"], build)
         if problem:
-            link.do("start")  # 更新不了，旧的还是要运行
+            self._start(link, place)
             self._copy(link, place)
-            hint = f"服务器上的还是旧版本 {there['version']}，没能更新：{problem}"
-            raise _Mismatch("older", hint)
+            raise _Mismatch("older", there["version"], problem)
 
     def _update(self, link: Link, before: str, build: str) -> str:
         """更新那边的程序。更新不了就返回原因。"""
@@ -534,11 +607,6 @@ class Server:
         except deploy.Refused as exc:
             self._unfit[before] = str(exc)
         return self._unfit.get(before, "")
-
-    def _insist_not_newer(self, theirs: str) -> None:
-        if _numbers(theirs) > _numbers(__version__):
-            hint = f"服务器上的已经是新版本 {theirs}，请把这台电脑上的 {__version__} 也更新了"
-            raise _Mismatch("newer", hint)
 
     def _take(self, reply: Reply) -> None:
         """记下那边的情况，有要在电脑上弹出来的就弹。"""
@@ -555,7 +623,7 @@ class Server:
                     _present(mark[1], str(note["text"]))
             self._latest, self.confirmed_at = found, time.time()
             self.link, self.problem = "ok", ""
-            self._failures, self._lost_at, self._alarmed = 0, 0.0, False
+            self._failures, self._lost_at, self._warned = 0, 0.0, ""
             monitor, before = found["monitor"], self._checked_at
             self._checked_at = monitor["checked_at"]
         if monitor["status"]:
@@ -563,16 +631,18 @@ class Server:
         if before not in {None, monitor["checked_at"]}:
             self._here.changed(self.last_result)
 
-    def _lost(self, place: Place, problem: str) -> float:
-        self.link, self.problem = "lost", problem
+    def _lost(self, place: Place, problem: str, *, down: bool = False) -> float:
+        self.link, self.problem = "down" if down else "lost", problem
         self._failures += 1
         if place.phase == "left":
             return SELDOM_SECONDS
         now = time.time()
         self._lost_at = self._lost_at or now
-        if now - self._lost_at > ALARM_SECONDS and not self._alarmed and self._online():
-            self._alarmed = True
-            _present("连不上服务器", "不知道查分和选课还在不在运行，点这里看看。")
+        if down:
+            self._warn(PLIGHT["down"], problem)
+        elif now - self._lost_at > ALARM_SECONDS and not self._warned and self._online():
+            unsure = "不知道查分和选课还在不在运行"
+            self._warn(PLIGHT["lost"], unsure if place.phase == "there" else HALFWAY)
         first, longest = RETRY_SECONDS
         return float(min(first * 2 ** min(self._failures - 1, 8), longest))
 
@@ -600,14 +670,20 @@ class Server:
         if link == "refused" and before in {"gone", "taken"}:  # 早就知道是怎么回事了
             return SELDOM_SECONDS
         self.link, self.problem = link, str(reason)
-        if place.phase == "leaving" and link == "gone":  # 那边不可能还在运行，用留的底接着来
-            self.give_up()
-            return 0
-        if place.phase == "leaving" and link == "taken":
-            self.stay()
-        if link != before:
-            _present(SHUT_OUT[link], f"{reason}。点这里看看。")
+        with contextlib.suppress(ServerError):  # 本人正好点了别的
+            if place.phase == "leaving" and link == "gone":  # 那边不可能还在运行，用留的底接着来
+                self.give_up()
+                return 0
+            if place.phase == "leaving" and link == "taken":
+                self.stay()
+        self._warn(PLIGHT[link], str(reason))
         return SELDOM_SECONDS
+
+    def _warn(self, title: str, text: str) -> None:
+        """弹个通知。同一个情况只说一次，好了以后又变成这样才再说。"""
+        if title != self._warned:
+            self._warned = title
+            _present(title, f"{text}。点这里看看。")
 
     def _online(self) -> bool:
         """这台电脑自己有没有网。没有的话，连不上不能怪服务器。"""
@@ -623,12 +699,30 @@ class Server:
         self.doing = text
 
 
+class _Down(ServerError):
+    """连得上服务器，但那边的程序没能启动。"""
+
+
 class _Mismatch(ServerError):
     """两边的版本不一样，又没能弄成一样。"""
 
-    def __init__(self, link: LinkState, message: str) -> None:
+    def __init__(self, link: LinkState, theirs: str, problem: str = "") -> None:
+        message = f"服务器上的已经是新版本 {theirs}，请把这台电脑上的 {__version__} 也更新了"
+        if link == "older":
+            message = f"服务器上的还是旧版本 {theirs}，没能更新：{problem}"
         super().__init__(message)
         self.link = link
+
+
+_ANSWERED = (
+    deploy.Refused,
+    deploy.Taken,
+    deploy.Shared,
+    deploy.NotInstalled,
+    _Down,
+    _Mismatch,
+)
+"""服务器答了话，所以连接还是好的。"""
 
 
 def _present(title: str, text: str) -> None:
@@ -638,5 +732,10 @@ def _present(title: str, text: str) -> None:
         Desktop({}).send(Message(title, text, text, text))
 
 
-def _numbers(version: str) -> tuple[int, ...]:
-    return tuple(int(part) for part in version.split(".") if part.isdigit())
+def _newer(theirs: str) -> bool:
+    """服务器上的比这台电脑上的新。"""
+
+    def numbers(version: str) -> list[int]:
+        return [int(part) for part in version.split(".") if part.isdigit()]
+
+    return numbers(theirs) > numbers(__version__)

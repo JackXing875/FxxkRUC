@@ -6,6 +6,7 @@ import errno
 import io
 import json
 import shutil
+import signal
 import sys
 import threading
 import time
@@ -15,7 +16,7 @@ from typing import Any
 
 import pytest
 
-from ruc_score import __version__, settings
+from ruc_score import __version__, logs, settings
 from ruc_score.client import Session
 from ruc_score.config import build_config
 from ruc_score.errors import NotifyError, RucScoreError
@@ -285,6 +286,32 @@ def test_reason_is_from_this_start(systemd: Systemd) -> None:
     with log.open("a", encoding="utf-8") as file:
         file.write("读不出状态文件\n")
     assert agent._last_words(before) == "读不出状态文件"
+
+
+@pytest.mark.parametrize(
+    ("mishap", "reason"),
+    [(RucScoreError("读不出状态文件"), "读不出状态文件"), (MemoryError(), "MemoryError")],
+)
+def test_says_why_it_will_not_start(
+    systemd: Systemd, monkeypatch: pytest.MonkeyPatch, mishap: Exception, reason: str
+) -> None:
+    """一启动就出错的话，电脑上要看得到原因。"""
+
+    def fail(*_: Any, **__: Any) -> None:
+        raise mishap
+
+    monkeypatch.setattr(signal, "signal", lambda *_: None)
+    monkeypatch.setattr(logs, "configure", agent.log.addHandler)
+    monkeypatch.setattr(agent, "_socket", lambda: agent.BASE / "ruc-score.sock")
+    monkeypatch.setattr(agent.web, "hosting", fail)
+    try:
+        with pytest.raises(type(mishap)):
+            agent.serve()
+    finally:
+        for handler in agent.log.handlers[:]:
+            agent.log.removeHandler(handler)
+            handler.close()
+    assert agent._last_words(0) == reason
 
 
 @ON_THE_SERVER

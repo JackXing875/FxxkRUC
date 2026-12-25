@@ -94,11 +94,13 @@ class Setup:
             self._server.setup = None  # 接下来怎么样，看 Server 的
         except _Cancelled:
             self.error = "没有装，还在这台电脑上运行"
-        except RucScoreError as exc:
-            self.error = str(exc)
         except Exception as exc:
-            log.error("安装到服务器上时发生意外", exc_info=exc)
-            self.error = f"发生意外（{type(exc).__name__}），详情见日志"
+            self.error = str(exc)
+            if not isinstance(exc, RucScoreError):
+                log.error("安装到服务器上时发生意外", exc_info=exc)
+                self.error = f"发生意外（{type(exc).__name__}），详情见日志"
+            if self._installed:  # 已经装了一阵，本人多半去做别的了
+                self._server.tell("没有装到服务器上", self.error)
         finally:
             self.question = None
             if self._installed:
@@ -158,6 +160,7 @@ class Setup:
         else:
             text += "和这台电脑上登录的不是同一个账号，换掉的话，那一份就没有了。"
         self.question = {"text": text, "choices": choices}
+        self._server.tell("装到服务器上，还差一步", text)
         self._answered.wait()
         self._insist_wanted()
         return self._answer

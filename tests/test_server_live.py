@@ -30,6 +30,7 @@ from conftest import sign_in
 from fake_center import section
 from fake_ruc import FakeRuc, course, summary
 from ruc_score.config import Config
+from ruc_score.errors import ServerError
 from ruc_score.login import LoginService
 from ruc_score.monitor import Monitor
 from ruc_score.remote import deploy, ssh
@@ -203,6 +204,15 @@ def test_from_start_to_end(
         assert admin.sh("pgrep -u ruc-score -f ruc_score || true") == ""
     finally:
         computer.turn_off()
+
+
+def test_command_that_hangs(admin: Admin) -> None:
+    """OpenSSH 要等命令结束了才关上，这边不能跟着一直等。"""
+    began = time.monotonic()
+    with pytest.raises(ServerError, match="太久没有回应"):
+        admin.connection.run("sleep", "30", timeout=1)
+    assert time.monotonic() - began < 10
+    assert admin.sh("echo 好的") == "好的", "连接还能接着用"
 
 
 def _score(computer: Computer, name: str) -> str:

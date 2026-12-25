@@ -7,6 +7,7 @@ import re
 import threading
 import time
 from collections.abc import Callable, Iterator
+from dataclasses import replace
 from pathlib import Path
 from typing import Any
 
@@ -127,13 +128,28 @@ def test_answers_are_only_data(client: FlaskClient, far: Far) -> None:
     answer = client.get("/api/settings")
     assert (answer.status_code, answer.mimetype) == (400, "application/json")
     assert "script" not in answer.text
-    far.reply = Reply(200, b"<script>alert(1)</script>")
-    download = client.get("/api/export.csv")
-    assert download.mimetype == "text/csv"
-    assert "attachment" in download.headers["Content-Disposition"]
     far.reply = Reply(500, b'{"error": "oops"}')
     answer = client.get("/api/settings")
     assert (answer.status_code, answer.json) == (400, {"error": "oops"})
+
+
+@pytest.mark.parametrize("kind", ["csv", "json"])
+def test_export_is_made_here(kind: str, client: FlaskClient, far: Far, monitor: Monitor) -> None:
+    """服务器给的只当数据：课程名里夹着公式，在表格软件里也不能运行。"""
+    snapshot = monitor.store.load().snapshot
+    assert snapshot
+    trick = replace(snapshot.courses[0], name="=HYPERLINK(1)")
+    sent = replace(snapshot, courses=(trick, *snapshot.courses[1:]))
+    far.reply = Reply(200, json.dumps(sent.to_dict()).encode())
+    download = client.get(f"/api/export.{kind}")
+    assert far.asked == [("GET", "/api/export.json", None)]
+    assert f"ruc-score.{kind}" in download.headers["Content-Disposition"]
+    assert "HYPERLINK" in download.text
+    assert (",'=HYPERLINK" in download.text) == (kind == "csv")
+    for nonsense in (b"<script>alert(1)</script>", b"[1]", b'{"courses": [1]}', b"null"):
+        far.reply = Reply(200, nonsense)
+        answer = client.get(f"/api/export.{kind}")
+        assert (answer.status_code, answer.json["error"]) == (400, "看不懂服务器的回答")
 
 
 def test_changes_still_need_the_panel_header(client: FlaskClient, far: Far) -> None:

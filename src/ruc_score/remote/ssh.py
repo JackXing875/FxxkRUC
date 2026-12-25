@@ -30,6 +30,8 @@ CONNECT_SECONDS = 15
 KEEPALIVE_SECONDS = 15
 KEEPALIVE_MISSES = 2
 """这么多次没有回音，就当作断了：电脑睡醒以后，原来的连接看着还在，其实已经没用了。"""
+PARTING_SECONDS = 3
+"""不等一条命令了，给它这么久收尾。"""
 LIMIT = 8 * 1024 * 1024
 """服务器一次最多说这么多。再多就是出错了，不能一直收下去。"""
 
@@ -220,16 +222,17 @@ Met = Literal["same", "changed", "never"]
 def met(address: Address, key: Key, path: Path | None = None) -> Met:
     """本人以前用别的 SSH 软件连过这个地址吗？连过的话，指纹和那时一样不一样。"""
     path = path or Path.home() / ".ssh/known_hosts"
+    name = address.host if address.port == 22 else f"[{address.host}]:{address.port}"
     try:
         hosts = asyncssh.import_known_hosts(path.read_text(encoding="utf-8"))
-        trusted, *_ = hosts.match(address.host, "", None if address.port == 22 else address.port)
+        here, *_ = hosts.match(name, "", None)
+        elsewhere, *_ = hosts.match(address.host, "", None)
     except (OSError, ValueError):
         return "never"
-    # 一台服务器有好几种钥匙，记下的是另一种的话，比不出来
-    before = {one.public_data for one in trusted if Key(one).kind == key.kind}
-    if not before:
-        return "never"
-    return "same" if key.raw.public_data in before else "changed"
+    if any(one.public_data == key.raw.public_data for one in [*here, *elsewhere]):
+        return "same"
+    # 别的端口后面可能是另一台机器，不一样也正常；记下的是另一种钥匙的话，比不出来
+    return "changed" if any(Key(one).kind == key.kind for one in here) else "never"
 
 
 def connect(
@@ -287,7 +290,8 @@ async def _run(
     on_line: Callable[[str], None] | None,
 ) -> Done:
     started = await raw.create_process(command, encoding=None)
-    async with cast("asyncssh.SSHClientProcess[bytes]", started) as process:
+    process = cast("asyncssh.SSHClientProcess[bytes]", started)
+    try:
         with contextlib.suppress(BrokenPipeError):  # 命令没有读完就结束了，看它怎么说
             process.stdin.write(data)
             process.stdin.write_eof()
@@ -311,10 +315,14 @@ async def _run(
 
         output, error = await asyncio.gather(read_output(), read_errors())
         await process.wait_closed()
-        code = process.returncode
-    if code is None:
+    finally:
+        # OpenSSH 要等命令结束了才关上。命令卡住的话，一直等下去，时限就不管用了
+        process.close()
+        with contextlib.suppress(asyncio.TimeoutError):
+            await asyncio.wait_for(process.wait_closed(), PARTING_SECONDS)
+    if process.returncode is None:
         raise asyncssh.ConnectionLost("命令还没有结束，连接就断了")
-    return Done(code, output, error)
+    return Done(process.returncode, output, error)
 
 
 # ---- 异步的部分 ----

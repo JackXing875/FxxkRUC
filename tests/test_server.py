@@ -147,13 +147,15 @@ class Wire:
                 raise NotRunning("服务器上的程序没有在运行")
             return Reply(200, json.dumps({**self._there.panel, "move": self._there.move}).encode())
 
-    def remove(self, connection: There) -> bool:
+    def remove(self, connection: There, *, everyone: bool = False) -> bool:
         with connection.step("remove"):
             ours = connection.move in {"", self._place.move}
             shared = ours and connection.shared and connection.taken != self._place.secret
-            if ours and not shared:
-                connection.installed = connection.running = False
-        return shared
+            if ours and (everyone or not shared):
+                connection.installed = connection.running = shared = False
+        if shared:
+            raise deploy.Shared("服务器上的没有删，另一台电脑也连着它")
+        return ours
 
 
 class Computer:
@@ -298,7 +300,9 @@ def test_goes_on_moving_after_a_break(
     assert there.data["state"]["session"]["token"] == "jwt"
 
 
-def test_stays_here_if_it_will_not_start_there(there: There, computer: Computer) -> None:
+def test_stays_here_if_it_will_not_start_there(
+    there: There, computer: Computer, balloons: list[tuple[str, str]]
+) -> None:
     there.trouble["begin!"] = deploy.Refused("服务器上的程序没能启动：内存不够")
     server = Server(computer)
     server.move(record())
@@ -310,6 +314,8 @@ def test_stays_here_if_it_will_not_start_there(there: There, computer: Computer)
         "phase": "here",
         "problem": "没有搬成。服务器上的程序没能启动：内存不够",
     }
+    said = ("还在这台电脑上运行", "没有搬成。服务器上的程序没能启动：内存不够。点这里看看。")
+    assert balloons == [said], "本人可能以为搬好了，正要关电脑"
     session = computer.config.store().load().session
     assert session and session.token == "jwt", "登录还在这边"
 
@@ -334,6 +340,21 @@ def test_does_not_come_back_until_the_other_side_is_surely_off(
     there.trouble["connect"] = NO_KEY
     step(server)
     assert on_disk(computer) == "left"
+
+
+def test_deletion_that_was_overtaken(there: There, computer: Computer) -> None:
+    """没有删成，接着又搬了一次，那边可能已经开始运行了。这时登录不了，就不能当作删完了。"""
+    there.trouble |= {"begin!": deploy.Refused("没能启动"), "remove": CUT}
+    server = Server(computer)
+    server.move(record())
+    step(server)
+    there.trouble["begin!"] = CUT
+    step(server)
+    assert there.running
+    there.trouble["connect"] = NO_KEY
+    step(server)
+    assert on_disk(computer) == "moving"
+    assert not computer.running
 
 
 def test_nothing_was_left_there_after_all(there: There, computer: Computer) -> None:
@@ -483,6 +504,69 @@ def test_giving_up_in_the_middle_of_moving(there: There, computer: Computer) -> 
     assert on_disk(computer) == "here"
 
 
+@pytest.mark.parametrize("at", ["connect", "install"])
+def test_called_off_while_installing(at: str, there: There, computer: Computer) -> None:
+    """这边已经接着运行了，就不能再让那边也开始。"""
+    server = Server(computer)
+    server.move(record())
+    there.trouble[at] = server.give_up
+    step(server)
+    assert "begin" not in there.done
+    assert computer.running
+    step(server)
+    assert on_disk(computer) == "here"
+
+
+def test_called_off_while_starting_it_again(there: There, computer: Computer) -> None:
+    server = moved(computer)
+    there.trouble["/api/state"] = CUT
+    step(server)
+    there.running = False
+    there.trouble["status"] = server.give_up
+    step(server)
+    assert "start" not in there.done
+    assert not there.running
+    assert computer.running
+
+
+@pytest.mark.parametrize("act", ["stay", "give_up"])
+@pytest.mark.parametrize(
+    "answer", [deploy.Taken("另一台电脑把它搬走了"), deploy.NotInstalled("服务器上的程序不见了")]
+)
+def test_clicked_just_before_the_answer(
+    act: str, answer: ServerError, there: There, computer: Computer
+) -> None:
+    """等着那边回答的时候点了别的：以本人的为准，后台也不能因此停掉。"""
+    server = moved(computer)
+    server.bring_back()
+    there.trouble["stop"] = CUT
+    step(server)
+
+    def click() -> None:
+        getattr(server, act)()
+        raise answer
+
+    there.trouble["stop"] = click
+    assert step(server) == 0
+    assert on_disk(computer) == {"stay": "there", "give_up": "left"}[act]
+
+
+def test_dismissed_during_an_attempt(there: There, computer: Computer) -> None:
+    """说了不用管它，正在试的那一次才失败：不能又冒出一句来。"""
+    server = moved(computer)
+    there.trouble["/api/state"] = CUT
+    step(server)
+    server.give_up()
+
+    def click() -> None:
+        server.forget()
+        raise CUT
+
+    there.trouble["connect"] = click
+    step(server)
+    assert server.view() == {"phase": "here", "problem": ""}
+
+
 def test_changing_ones_mind_in_the_middle_of_moving_back(there: There, computer: Computer) -> None:
     server = moved(computer)
     server.bring_back()
@@ -495,7 +579,7 @@ def test_changing_ones_mind_in_the_middle_of_moving_back(there: There, computer:
     assert server.link == "ok"
 
 
-@pytest.mark.parametrize("act", ["bring_back", "stay", "give_up"])
+@pytest.mark.parametrize("act", ["bring_back", "stay", "give_up", "remove_anyway"])
 def test_clicks_that_came_too_late(act: str, there: There, computer: Computer) -> None:
     with pytest.raises(ServerError, match="情况已经变了"):
         getattr(Server(computer), act)()
@@ -541,17 +625,48 @@ def test_locked_out_while_it_may_still_be_running(
     assert on_disk(computer) == "here"
 
 
-def test_another_computer_still_uses_it(there: There, computer: Computer) -> None:
-    """这台不等了，另一台电脑却一直连着：不能把它正在用的删掉。"""
+def left_with_another_computer(there: There, computer: Computer) -> Server:
     server = moved(computer)
     there.shared = True
     there.trouble["/api/state"] = CUT
     step(server)
     server.give_up()
+    return server
+
+
+@pytest.mark.parametrize("restart", [False, True])
+def test_another_computer_still_uses_it(
+    restart: bool, there: There, computer: Computer, balloons: list[tuple[str, str]]
+) -> None:
+    """这台不等了，另一台电脑却一直连着：不能擅自停掉它，但是要一直说着，两边都在运行。"""
+    server = left_with_another_computer(there, computer)
+    there.trouble["remove!"] = CUT  # 头一次的回答没有收到
     step(server)
-    assert there.running
-    assert on_disk(computer) == "here"
-    assert "另一台电脑也连着它" in server.view()["problem"]
+    for _ in range(3):
+        if restart:
+            server = Server(computer)
+            server.start()
+            balloons.clear()
+        assert step(server) >= 600
+        assert there.running
+        view = server.view()
+        assert (view["phase"], view["link"], view["doing"]) == ("left", "shared", "")
+        assert "另一台电脑也连着它" in view["problem"]
+        assert [title for title, _ in balloons] == ["服务器上的也还在运行"]
+    server.remove_anyway()
+    assert server.view()["doing"]
+    step(server)
+    assert not there.installed
+    assert server.view() == {"phase": "here", "problem": ""}
+
+
+def test_the_other_computer_moves_it_back_later(there: There, computer: Computer) -> None:
+    """它搬完以后，所有的钥匙都收回了，也就没有要管的了。"""
+    server = left_with_another_computer(there, computer)
+    step(server)
+    there.trouble["connect"] = NO_KEY
+    step(server)
+    assert server.view() == {"phase": "here", "problem": ""}
 
 
 def test_moving_back_is_for_every_computer(there: There, computer: Computer) -> None:
@@ -567,6 +682,65 @@ def test_moving_back_is_for_every_computer(there: There, computer: Computer) -> 
 
 
 # ---- 看着那边 ----
+
+
+@pytest.mark.parametrize("phase", ["moving", "leaving"])
+def test_stuck_halfway(
+    phase: str,
+    there: There,
+    computer: Computer,
+    balloons: list[tuple[str, str]],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """搬到一半连不上了：现在哪边都没有在查，要说出来。"""
+    if phase == "moving":
+        server = Server(computer)
+        server.move(record())
+    else:
+        server = moved(computer)
+        server.bring_back()
+        there.trouble["stop!"] = CUT
+        step(server)
+    monkeypatch.setattr(server, "_online", lambda: True)
+    now = time.time()
+    for minutes in (1, 15):
+        monkeypatch.setattr(controller.time, "time", lambda now=now + minutes * 60: now)
+        there.trouble["connect"] = there.trouble["status"] = CUT
+        step(server)
+        assert (server.view()["phase"], server.link) == (phase, "lost")
+        assert server.plight == "正搬到一半，两边可能都没有在运行"
+    ((_, text),) = balloons
+    assert "两边可能都没有在运行" in text
+
+
+def test_program_there_will_not_start(
+    there: There, computer: Computer, balloons: list[tuple[str, str]]
+) -> None:
+    """连得上，只是起不来：两边都没有在运行，要马上说清楚。登录和清单还在那边，能搬回来。"""
+    server = moved(computer)
+    for _ in range(3):
+        there.running = False
+        there.trouble["start"] = deploy.Refused("服务器上的程序没能启动：内存不够")
+        assert step(server) <= 120, "要接着试"
+        assert (server.link, server.problem) == ("down", "服务器上的程序没能启动：内存不够")
+        assert not server.running
+    ((title, text),) = balloons
+    assert title == server.plight == "服务器上没有在运行"
+    assert "内存不够" in text
+    server.bring_back()
+    step(server)
+    assert computer.running
+    session = computer.config.store().load().session
+    assert session and session.token == "jwt"
+    assert carry.pick_store(computer.config).load().on
+
+
+def test_missing_copy_is_not_a_lost_server(there: There, computer: Computer) -> None:
+    server = moved(computer)
+    server._copy_at = 0.0
+    there.trouble["export"] = deploy.Refused("服务器的硬盘满了")
+    step(server)
+    assert server.link == "ok"
 
 
 def test_losing_contact_starts_nothing_here(
@@ -645,16 +819,31 @@ def test_no_key_left_to_clean_up_with(
     assert on_disk(computer) == "here"
 
 
-def test_another_computer_put_its_own_there(there: There, computer: Computer) -> None:
+def test_moved_away_and_then_locked_out(there: There, computer: Computer) -> None:
+    """另一台电脑搬走以后，会把钥匙全收回：还是说搬走了，不改口说登录不了。"""
+    server = moved(computer)
+    there.running, there.taken = False, "someone else"
+    step(server)
+    there.trouble["connect"] = there.trouble["status"] = NO_KEY
+    assert step(server) >= 600
+    assert (server.link, server.problem) == ("taken", "另一台电脑把它搬走了")
+
+
+def test_another_computer_put_its_own_there(
+    there: There, computer: Computer, balloons: list[tuple[str, str]]
+) -> None:
     server = moved(computer)
     there.move, there.data = "move-2", {"state": State(owner="2024200002").to_dict()}
     step(server)
     assert server.link == "taken"
     assert computer.config.store().load().owner == "2024200001", "不能把别人的抄过来"
     server.give_up()
+    balloons.clear()
     step(server)
     assert on_disk(computer) == "here"
     assert there.running, "那是别人的，不能停"
+    assert "从另一台电脑搬来的" in server.view()["problem"]
+    assert [title for title, _ in balloons] == ["服务器上的也还在运行"]
 
 
 def test_another_computer_moved_it_back(there: There, computer: Computer) -> None:
@@ -802,6 +991,26 @@ def test_does_not_touch_a_newer_program(there: There, computer: Computer) -> Non
     assert not computer.running
 
 
+@pytest.mark.parametrize(
+    ("change", "link", "running"),
+    [
+        ({"running": False}, "newer", True),  # 停了就让它接着运行
+        ({"move": "move-2"}, "taken", True),
+        ({"running": False, "taken": "someone else"}, "taken", False),
+    ],
+)
+def test_newer_program_surely_runs(
+    change: dict[str, Any], link: str, running: bool, there: There, computer: Computer
+) -> None:
+    """页面上要说「上面的照常运行」，那就要真的是。"""
+    server = moved(computer)
+    there.version, there.build = "99.0.0", "99.0.0-abc"
+    vars(there).update(change)
+    server.link = "connecting"
+    step(server)
+    assert (server.link, there.running) == (link, running)
+
+
 # ---- 转给那边的操作 ----
 
 
@@ -871,7 +1080,7 @@ def test_what_the_icon_can_be_sure_of(there: There, computer: Computer) -> None:
     assert (server.running, server.plight) == (False, "正在连接服务器")
     step(server)
     assert (server.running, server.plight) == (True, "")
-    for link in ("lost", "gone", "refused", "taken"):
+    for link in ("lost", "down", "gone", "refused", "taken"):
         server.link = link
         assert not server.running, "说不准，或者已经停了"
         assert server.plight
@@ -881,6 +1090,8 @@ def test_what_the_icon_can_be_sure_of(there: There, computer: Computer) -> None:
         assert server.plight, "看不到最新的情况"
     server.bring_back()
     assert (server.running, server.plight) == (False, "正在搬回这台电脑")
+    server.link = "taken"
+    assert server.plight == "已经由另一台电脑接手", "那边的在运行"
     server.link = "ok"
     step(server)
     assert (server.running, server.plight) == (False, "")
@@ -996,13 +1207,16 @@ def test_sets_up_a_new_server(setting: Setting, there: There, computer: Computer
     assert not computer.running
 
 
-def test_someone_else_answers(setting: Setting, computer: Computer) -> None:
+def test_someone_else_answers(
+    setting: Setting, computer: Computer, balloons: list[tuple[str, str]]
+) -> None:
     """看指纹和填密码之间，换了一台服务器来回答：密码不能交给它。"""
     setting.begin(fingerprint="SHA256:something-else")
     view = setting.end()
     assert view and "指纹和刚才不一样" in view["error"]
     assert setting.seen == {}
     assert computer.running
+    assert balloons == [], "刚填完就看到了，不用再弹"
 
 
 @pytest.mark.parametrize("at", ["install", "status", "school"])
@@ -1016,6 +1230,7 @@ def test_broken_off_while_installing(
     assert computer.running, "还没有搬，这边一直照常运行"
     assert on_disk(computer) == "left"
     assert not setting.server.away
+    assert setting.server.view()["stopped"], "还没有开始运行过，不能说可能还在选课"
     step(setting.server)
     assert not there.installed
     assert on_disk(computer) == "here"
@@ -1024,13 +1239,16 @@ def test_broken_off_while_installing(
 
 
 def test_server_that_cannot_reach_the_school(
-    setting: Setting, there: There, computer: Computer
+    setting: Setting, there: There, computer: Computer, balloons: list[tuple[str, str]]
 ) -> None:
     setting.school = deploy.Refused("连不上 cas.ruc.edu.cn")
     setting.begin()
     view = setting.end()
     assert view and "打不开学校的网站" in view["error"]
     assert computer.running
+    ((title, text),) = balloons  # 装了一两分钟，本人多半在做别的
+    assert title == "没有装到服务器上"
+    assert "打不开学校的网站" in text
 
 
 def test_cancelling(setting: Setting, there: There, computer: Computer) -> None:
@@ -1057,7 +1275,11 @@ def test_only_one_at_a_time(setting: Setting, there: There, computer: Computer) 
 
 @pytest.mark.parametrize("choice", ["theirs", "mine"])
 def test_there_is_one_already(
-    choice: str, setting: Setting, there: There, computer: Computer
+    choice: str,
+    setting: Setting,
+    there: There,
+    computer: Computer,
+    balloons: list[tuple[str, str]],
 ) -> None:
     theirs = State(owner="2024200001", session=Session(name="林知夏", token="there"))
     there.data, there.move = {"state": theirs.to_dict(), "picks": Picks().to_dict()}, "move-0"
@@ -1067,6 +1289,7 @@ def test_there_is_one_already(
     view = setting.until(lambda view: view and view["question"])
     assert view and [one["key"] for one in view["question"]["choices"]] == ["theirs", "mine"]
     assert "1 个班要在那边重新加" in view["question"]["text"]
+    assert [title for title, _ in balloons] == ["装到服务器上，还差一步"]
     assert computer.running
     setting.server.answer("neither")  # 不认识的答案不算
     assert setting.server.setup and setting.server.setup.question

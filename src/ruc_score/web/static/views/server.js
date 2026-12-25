@@ -1,7 +1,8 @@
 import { api, busy, choice, clauses, confirm, group, h, since, slot, toast, when } from '../dom.js';
 
 const KEY_LIMIT = 64 * 1024;
-const SHUT_OUT = { gone: '服务器上没有在运行', refused: '登录不了服务器', taken: '已经由另一台电脑接手' }; // 再试也没有用，要本人决定
+const SHUT_OUT = ['gone', 'refused', 'taken']; // 再试也没有用，要本人决定
+const TROUBLE = { lost: '连不上服务器', down: '服务器上没有在运行', gone: '服务器上没有在运行', refused: '登录不了服务器', taken: '已经由另一台电脑接手' };
 
 let filled = { address: '', user: 'root', port: '22' }; // 出了错回来，不用重新填
 let found; // 填好地址以后，看到的服务器
@@ -180,13 +181,14 @@ export default function whereabouts(root, actions) {
       h('div', { class: 'row' }, buttons),
     ];
     const last = confirmed ? `${since('最后一次确认在运行是', confirmed)}，之后怎么样不知道。` : '';
-    const stuck = link === 'lost' || link in SHUT_OUT;
+    const stuck = !['connecting', 'ok'].includes(link);
     const now = (otherwise) => (doing ? `${doing}。` : otherwise); // 正在做什么；没在做的话，说说怎么了
     const again = stuck ? `${problem}。会自动再试。` : '';
-    const leave = button(link in SHUT_OUT ? '改回在这台电脑上运行' : '服务器已经不用了', abandon);
+    const leave = button(SHUT_OUT.includes(link) ? '改回在这台电脑上运行' : '服务器已经不用了', abandon);
 
-    if (phase === 'moving') return say(`正在搬到 ${host} 上`, [now(again)], stuck && act('再试', 'retry'), stuck && leave);
-    if (phase === 'leaving') return say('正在搬回这台电脑', [now(again)], stuck && act('再试', 'retry'), stuck && act('不搬了', 'stay'), stuck && leave);
+    if (phase === 'moving') return say(`正在搬到 ${host} 上`, [now(again), halfway(link)], stuck && act('再试', 'retry'), stuck && leave);
+    if (phase === 'leaving') return say('正在搬回这台电脑', [now(again), halfway(link)], stuck && act('再试', 'retry'), stuck && act('不搬了', 'stay'), stuck && leave);
+    if (phase === 'left' && link === 'shared') return say('在这台电脑上', [now(`${problem}。`)], button('停掉服务器上的', stopThere), act('不用管它了', 'forget'));
     if (phase === 'left') {
       const there = stopped ? '服务器上的程序已经停了，还没有删掉。' : `${host} 上的程序可能还在运行，还会照着清单选课。`;
       const why = `${problem ? `${problem}。` : ''}会自动再试，服务器已经退掉的话就不用管它。`;
@@ -198,8 +200,9 @@ export default function whereabouts(root, actions) {
       const silent = '现在只设了在电脑上弹通知，电脑关着就收不到，最好再加一个手机上能收到的渠道。';
       return say('在服务器上', [`在 ${host} 上用 ${user} 这个用户运行，电脑关着也不影响。`, alone && silent], act('搬回这台电脑', 'back'));
     }
-    if (link in SHUT_OUT) return say(SHUT_OUT[link], [now(`${problem}。`), link !== 'taken' && last], act('再试', 'retry'), leave);
-    if (link === 'lost') return say('连不上服务器', [now(again), last], act('再试', 'retry'), leave);
+    if (SHUT_OUT.includes(link)) return say(TROUBLE[link], [now(`${problem}。`), link !== 'taken' && last], act('再试', 'retry'), leave);
+    if (link === 'lost') return say(TROUBLE.lost, [now(again), last], act('再试', 'retry'), leave);
+    if (link === 'down') return say(TROUBLE.down, [now(again), '现在两边都没有在查，可以先搬回来。'], act('再试', 'retry'), act('搬回这台电脑', 'back'));
     if (['newer', 'older'].includes(link)) {
       const meanwhile = '上面的照常运行，只是这里看不到最新的情况。';
       return say('在服务器上', [now(`${problem}。`), meanwhile], act('再试', 'retry'), link === 'older' && act('搬回这台电脑', 'back'));
@@ -221,6 +224,12 @@ export default function whereabouts(root, actions) {
     if (await confirm('改回在这台电脑上运行？', texts, '在这台电脑上运行')) await send('give-up');
   }
 
+  /** 另一台电脑也连着，本人还是要停掉它。 */
+  async function stopThere() {
+    const texts = ['上面的成绩、设置和选课清单都会删掉，只留这台电脑上的。', '连着它的另一台电脑会提示，服务器上的已经不能用了。'];
+    if (await confirm('停掉服务器上的？', texts, '停掉')) await send('remove');
+  }
+
   return (latest) => {
     state = latest;
     draw();
@@ -229,11 +238,14 @@ export default function whereabouts(root, actions) {
 
 const today = () => new Date().toDateString(); // 过了零点，「16:42」得改成「昨天 16:42」
 
-/** 搬好了、搬回来了，页面开着就说一声。 */
+const halfway = (link) => (['lost', 'gone', 'refused'].includes(link) ? '现在两边可能都没有在运行。' : '');
+
+/** 搬好了、搬回来了，或者没有搬成，页面开着就说一声。 */
 export function announceMove(before, after) {
   const [from, to] = [before, after].map((server) => (server && server.phase !== 'left' ? server.phase : 'here'));
   if (from === 'moving' && to === 'there') toast('搬好了，从现在起在服务器上运行');
   if (from === 'leaving' && to === 'here') toast('搬回来了，接着在这台电脑上运行');
+  if (from === 'moving' && after?.phase === 'here' && after.problem) toast('没有搬成，还在这台电脑上运行', 'bad');
 }
 
 /** 总览上的一句话：连不上的时候，不能让人以为还在好好地运行。 */
@@ -242,10 +254,11 @@ export function lostContact(server) {
   const { confirmed_at: confirmed, doing, link, phase, problem } = server;
   const kept = '下面是这台电脑上留的一份，可能不是最新的。';
   const last = confirmed ? `${since('最后一次确认在运行是', confirmed)}。${kept}` : kept;
-  if (phase === 'moving') return { title: '正在搬到服务器上', detail: doing ? `${doing}。` : problem ? `${problem}。` : '' };
-  if (phase === 'leaving') return { title: '正在搬回这台电脑', detail: doing ? `${doing}。` : problem ? `${problem}。` : '' };
-  if (link === 'lost') return { title: '连不上服务器', detail: `${doing || '不知道查分还在不在运行'}。${last}`, retry: true };
-  if (link in SHUT_OUT) return { title: SHUT_OUT[link], detail: `${doing || problem}。${last}`, retry: true };
+  const now = doing || problem ? `${doing || problem}。` : '';
+  if (phase === 'moving') return { title: '正在搬到服务器上', detail: now + halfway(link) };
+  if (phase === 'leaving') return { title: '正在搬回这台电脑', detail: now + halfway(link) };
+  if (link === 'lost') return { title: TROUBLE.lost, detail: `${doing || '不知道查分还在不在运行'}。${last}`, retry: true };
+  if (link in TROUBLE) return { title: TROUBLE[link], detail: now + last, retry: true };
   if (['newer', 'older'].includes(link)) return { title: '服务器上的版本不一样', detail: `${doing || problem}。上面的照常运行，只是这里看不到最新的情况。`, retry: true };
   return { title: link === 'updating' ? '正在更新服务器上的程序' : '正在连接服务器', detail: last };
 }

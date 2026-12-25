@@ -228,12 +228,75 @@ def test_bad_answers(done: Done, expected: type[Exception]) -> None:
     assert type(caught.value) is expected
 
 
-def test_removing_says_whose_it_is() -> None:
+def test_removing_says_what_is_left() -> None:
     wire, key = Wire(), Key.generate()
-    assert not deploy.remove(wire, "move-1", key)
-    assert wire.commands == [("sh", "-s", "--", "move-1", key.line, key.fingerprint)]
-    assert deploy.remove(Wire(Done(0, b"Welcome!\nshared\n", "")), "move-1", key)
-    assert not deploy.remove(Wire(Done(0, b"a shared computer\n", "")), "move-1", key)
+    assert deploy.remove(wire, "move-1", key)
+    assert wire.commands == [("sh", "-s", "--", "move-1", key.line, key.fingerprint, "")]
+    assert deploy.remove(Wire(Done(0, b"on a shared or another computer\n", "")), "move-1", key)
+    assert not deploy.remove(Wire(Done(0, b"Welcome!\nanother\n", "")), "move-1", key)
+    with pytest.raises(deploy.Shared, match="另一台电脑也连过它"):
+        deploy.remove(Wire(Done(0, b"Welcome!\nshared\n", "")), "move-1", key)
+    deploy.remove(wire, "move-1", key, everyone=True)
+    assert wire.commands[-1][-1] == "everyone"
+
+
+MINE = "restrict ssh-ed25519 AAAAmine RUC-Score-20261225"
+THEIRS = "restrict ssh-ed25519 AAAAtheirs RUC-Score-20261224"
+OWN = [b"ssh-rsa AAAAown me@laptop", "ssh-rsa AAAAold 我的旧电脑".encode("gbk")]
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="要在 Linux 上运行脚本")
+@pytest.mark.parametrize(
+    ("move", "taken", "everyone", "said", "left"),
+    [
+        ("move-1", "", "", "shared", [MINE, THEIRS]),  # 钥匙留着，本人可能还要停掉它
+        ("move-1", "", "everyone", "", []),
+        ("move-1", "SHA256:mine/1", "", "", []),  # 从这台电脑上好好地搬回来的
+        ("move-1", "SHA256:theirs", "", "", [THEIRS]),  # 已经停了，剩下的归那台电脑删
+        ("move-1", "SHA256:theirs", "everyone", "", [THEIRS]),
+        ("move-2", "", "", "another", [THEIRS]),
+        ("move-2", "SHA256:theirs", "", "", [THEIRS]),
+    ],
+)
+def test_what_is_removed(
+    move: str, taken: str, everyone: str, said: str, left: list[str], tmp_path: Path
+) -> None:
+    """真的运行 remove.sh，不过是在一个临时的目录里。本人自己的钥匙，怎么样都不能少。"""
+    script = (ROOT / "src/ruc_score/remote/sh/remove.sh").read_text(encoding="utf-8")
+    find_home = 'HOME=$(getent passwd "$(id -u)" | cut -d : -f 6)\n'
+    assert script.count("HOME=") == script.count(find_home) == 1, "不能动到真的家目录"
+    data, keys = tmp_path / ".local/share/ruc-score/data", tmp_path / ".ssh/authorized_keys"
+    for name, text in {
+        ".local/share/ruc-score/data/move-id": move,
+        ".local/share/ruc-score/data/taken-by": taken,
+        ".local/share/ruc-score/data/computers/SHA256:mine_1": "",
+        ".local/share/ruc-score/data/computers/SHA256:theirs": "",
+        ".config/systemd/user/ruc-score.service": "",
+        "bin/systemctl": '#!/bin/sh\n[ "$2" != is-active ]\n',
+        "bin/loginctl": "#!/bin/sh\n",
+    }.items():
+        path = tmp_path / name
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(text, encoding="utf-8")
+        path.chmod(0o755)
+    keys.parent.mkdir()
+    keys.write_bytes(b"\n".join([OWN[0], MINE.encode(), OWN[1], THEIRS.encode(), b""]))
+    env = {"HOME": str(tmp_path), "PATH": f"{tmp_path}/bin:/usr/bin:/bin", "LANG": "C.UTF-8"}
+    order = ("move-1", MINE.removeprefix("restrict "), "SHA256:mine/1", everyone)
+    done = subprocess.run(
+        ["sh", "-s", "--", *order],
+        input=script.replace(find_home, "").encode(),
+        env=env,
+        cwd=tmp_path,
+        capture_output=True,
+    )
+    assert (done.returncode, done.stdout.decode().strip()) == (0, said), done.stderr.decode()
+    found = keys.read_bytes().splitlines()
+    assert [line for line in found if b"RUC-Score" not in line] == OWN
+    assert [line.decode() for line in found if b"RUC-Score" in line] == left
+    assert data.exists() == (left != [])
+    if said == "shared":
+        assert [path.name for path in (data / "computers").iterdir()] == ["SHA256:theirs"]
 
 
 # ---- 装上去的内容 ----

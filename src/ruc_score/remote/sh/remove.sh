@@ -1,7 +1,8 @@
 # 停下来，把装的东西都删掉。装到一半的也能删，重复运行也没有关系。
-# 别的电脑搬来的，或者别的电脑也在用的，就不能动，只收回这台电脑的钥匙
+# 别的电脑搬来的不能动，只收回这台电脑的钥匙；别的电脑也在用的，本人说了才删
 set -eu
-move=$1 key=$2 who=$(printf %s "$3" | tr / _)
+export LC_ALL=C # 公钥的注释不一定是 UTF-8，不这样的话 grep 会漏掉那几行
+move=$1 key=$2 who=$(printf %s "$3" | tr / _) everyone=$4
 HOME=$(getent passwd "$(id -u)" | cut -d : -f 6)
 cd "$HOME"
 export XDG_RUNTIME_DIR="/run/user/$(id -u)"
@@ -28,15 +29,20 @@ there=$(cat "$base/data/move-id" 2>/dev/null || true)
 taken=$(cat "$base/data/taken-by" 2>/dev/null | tr / _ || true)
 if [ -n "$there" ] && [ "$there" != "$move" ]; then
   forget_keys -F -e "$key"
+  [ -n "$taken" ] || echo another
   exit 0
 fi
 # 每台连着的电脑，隔一阵就会在这里留下记号
 others=$(find "$base/data/computers" -type f ! -name "$who" -mtime -7 2>/dev/null || true)
 if [ -n "$others" ] && [ "$taken" != "$who" ]; then
-  forget_keys -F -e "$key"
-  rm -f "$base/data/computers/$who"
-  echo shared
-  exit 0
+  rm -f "$base/data/computers/$who" # 那台电脑哪天也不用了，就不用再等这台
+  if [ -n "$taken" ]; then          # 已经被那台电脑停掉、搬走了，剩下的归它删
+    forget_keys -F -e "$key"
+    exit 0
+  elif [ -z "$everyone" ]; then # 还在运行。钥匙先留着，本人可能还要停掉它
+    echo shared
+    exit 0
+  fi
 fi
 
 if [ -e "$unit" ]; then

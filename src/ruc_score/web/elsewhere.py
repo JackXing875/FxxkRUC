@@ -13,6 +13,8 @@ from urllib.parse import urlencode
 from flask import Request, Response, jsonify
 
 from ruc_score.errors import ServerError
+from ruc_score.export import to_csv, to_json
+from ruc_score.models import Snapshot
 
 if TYPE_CHECKING:
     from ruc_score.remote.server import Server
@@ -21,11 +23,13 @@ QUICK = 20.0
 SLOW = 150.0
 """要等学校的网站回应的，最慢要这么久。"""
 
+EXPORT = "/api/export.json"
+
 RELAYED: dict[tuple[str, str], float] = {
     ("POST", "/api/check"): QUICK,
     ("POST", "/api/seen"): QUICK,
+    ("GET", EXPORT): QUICK,
     ("GET", "/api/export.csv"): QUICK,
-    ("GET", "/api/export.json"): QUICK,
     ("GET", "/api/courses/rounds"): SLOW,
     ("GET", "/api/courses/categories"): SLOW,
     ("GET", "/api/courses/sections"): SLOW,
@@ -68,18 +72,20 @@ def relay(server: Server, request: Request) -> Response | tuple[Response, int] |
     if found is None:
         return jsonify(error="没有这个地址", code=""), 404
     (method, target), timeout = found
-    if target.startswith("/api/export.") and not server.reachable:
+    kind = target.partition("/api/export.")[2]
+    if kind and not server.reachable:
         return None  # 页面上显示的是这台电脑留的底，导出的也用它
     asked = {name: request.args[name] for name in ("round", "category") if name in request.args}
     body = json.dumps(request.get_json(silent=True)).encode() if method != "GET" else b""
-    reply = server.relay(
-        method, f"{target}?{urlencode(asked)}" if asked else target, body, timeout=timeout
-    )
-    if reply.status == 200 and target.startswith("/api/export."):
-        return attachment(reply.body, target.rpartition(".")[2])
+    if asked:
+        target += f"?{urlencode(asked)}"
+    reply = server.relay(method, EXPORT if kind else target, body, timeout=timeout)
     try:
         data: Any = json.loads(reply.body)
-    except ValueError:
+        if kind and reply.status == 200:
+            snapshot = Snapshot.from_dict(data)
+            return attachment(to_csv(snapshot) if kind == "csv" else to_json(snapshot), kind)
+    except (AttributeError, KeyError, TypeError, ValueError):
         raise ServerError("看不懂服务器的回答") from None
     return jsonify(data), 200 if reply.status == 200 else 400
 

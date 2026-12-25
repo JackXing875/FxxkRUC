@@ -22,6 +22,7 @@ import http.client
 import json
 import logging
 import os
+import re
 import shutil
 import signal
 import socket
@@ -97,6 +98,14 @@ def serve() -> None:
     """由 systemd 启动，一直运行。只听一个套接字文件，别的用户和外面都连不上。"""
     signal.signal(signal.SIGTERM, signal.default_int_handler)  # 停的时候和按 Ctrl+C 一样
     logs.configure(logs.to_file(DATA))
+    try:
+        _serve()
+    except Exception as exc:  # 电脑上要看得到为什么没能启动，见 _last_words
+        log.error("%s", exc, exc_info=not isinstance(exc, RucScoreError))
+        raise
+
+
+def _serve() -> None:
     outbox = Outbox(_moved())
     desktop.present = outbox.put
     with web.hosting(_config(), at=_socket(), outbox=outbox) as (_, panel):
@@ -352,12 +361,12 @@ def _log_size() -> int:
 
 
 def _last_words(since: int) -> str:
-    """这一次启动写下的最后一行。以前的不算，那说的是别的事。"""
+    """这一次启动写下的最后一行，不要前面的时间。以前的不算，那说的是别的事。"""
     text = b""
     if _log_size() > since:
         text = (DATA / logs.FILE).read_bytes()[since:]
     lines = text.decode("utf-8", "replace").strip().splitlines()
-    return lines[-1] if lines else "没有留下日志"
+    return re.sub(r"^[\d-]+ [\d:,]+ ", "", lines[-1]) if lines else "没有留下日志"
 
 
 def _runtime() -> Path:
