@@ -2,8 +2,10 @@
 
 from __future__ import annotations
 
+import errno
 import io
 import json
+import shutil
 import sys
 import threading
 import time
@@ -19,12 +21,12 @@ from ruc_score.config import build_config
 from ruc_score.errors import NotifyError, RucScoreError
 from ruc_score.notify import Message
 from ruc_score.picks import Picks
-from ruc_score.remote import agent, carry
+from ruc_score.remote import MARK, agent, carry
 from ruc_score.remote.outbox import Outbox
 from ruc_score.storage import Credentials, State
 
 ON_THE_SERVER = pytest.mark.skipif(sys.platform == "win32", reason="只在 Linux 服务器上运行")
-ME = {"move": "move-1", "who": "SHA256:me"}
+ME = {"move": "move-1", "who": "SHA256:me/+", "over": ""}
 
 
 class Systemd:
@@ -118,8 +120,9 @@ def test_luggage_that_makes_no_sense(
     """换成另一台电脑的，但是内容看不懂：原来的照常运行。"""
     become("2.3.0-a", monkeypatch)
     agent.begin({**ME, "data": luggage(tmp_path)})
+    order = {**ME, "move": "move-2", "over": "move-1"}
     with pytest.raises(RucScoreError, match="看不懂"):
-        agent.begin({"move": "move-2", "data": {"state": {"x": 1}, "picks": {}, "settings": {}}})
+        agent.begin({**order, "data": {"state": {"x": 1}, "picks": {}, "settings": {}}})
     assert systemd.running == "2.3.0-a"
     assert agent.status({})["move"] == "move-1"
 
@@ -151,13 +154,51 @@ def test_somebody_else_moved_in(
     systemd: Systemd, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     become("2.3.0-a", monkeypatch)
-    agent.begin({**ME, "data": luggage(tmp_path)})
-    agent.begin({"move": "move-2", "who": "x", "data": luggage(tmp_path, "2024200002")})
+    mine = {**ME, "data": luggage(tmp_path)}
+    theirs = {"move": "move-2", "who": "x", "data": luggage(tmp_path, "2024200002")}
+    agent.begin(mine)
+    with pytest.raises(agent.Taken, match="从另一台电脑搬来的"):
+        agent.begin({**theirs, "over": ""})  # 那时还没有我的，所以没有同意过要换掉
+    assert agent.status({})["owner"] == "2024200001"
+    agent.begin({**theirs, "over": "move-1"})
     for command in (agent.start, agent.stop, agent.export, agent.switch):
         with pytest.raises(agent.Taken, match="从另一台电脑搬来的"):
             command(ME)
+    with pytest.raises(agent.Taken):
+        agent.begin(mine)  # 搬到一半电脑关了，过几天才接着搬
     assert systemd.running
     assert agent.status({})["owner"] == "2024200002"
+
+
+@ON_THE_SERVER
+def test_moving_in_did_not_work(
+    systemd: Systemd, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """没能启动就停下来，不能让它自己反复地试：电脑上马上要接着运行了。"""
+    become("2.3.0-a", monkeypatch)
+    systemd.broken.add("2.3.0-a")
+    order = {**ME, "data": luggage(tmp_path)}
+    with pytest.raises(RucScoreError, match="内存不够"):
+        agent.begin(order)
+    assert systemd.log[-1] == "停下"
+    assert (agent.DATA / agent.TAKEN).read_text(encoding="utf-8") == ME["who"]
+    systemd.broken.clear()
+    agent.begin(order)  # 说没有搬成的那句话，电脑没有收到
+    assert systemd.running
+    assert not (agent.DATA / agent.TAKEN).exists()
+
+
+@ON_THE_SERVER
+def test_who_is_using_it(systemd: Systemd, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """记下哪几台电脑连着，删除的时候要看（见 remove.sh）。"""
+    become("2.3.0-a", monkeypatch)
+    agent.begin({**ME, "data": luggage(tmp_path)})
+    agent.export(ME)
+    agent.export({**ME, "who": "SHA256:other"})
+    with pytest.raises(agent.Taken):
+        agent.export({**ME, "who": "SHA256:stranger", "move": "move-0"})
+    names = [place.name for place in (agent.DATA / agent.COMPUTERS).iterdir()]
+    assert sorted(names) == ["SHA256:me_+", "SHA256:other"]
 
 
 @ON_THE_SERVER
@@ -183,6 +224,7 @@ def test_updating(systemd: Systemd, tmp_path: Path, monkeypatch: pytest.MonkeyPa
     kept = sorted(place.name for place in agent.BASE.iterdir() if (place / "ready").exists())
     assert kept == ["2.4.0-b", "2.5.0-c", "current"], "留着上一个版本，更早的删掉"
     assert (agent.BASE / "cpython-3.13").exists()
+    assert not (agent.BASE / "data.before").exists(), "里面有登录和密码，用完就不能留着"
 
 
 @ON_THE_SERVER
@@ -199,6 +241,50 @@ def test_update_that_does_not_start(
     assert systemd.running == "2.3.0-a"
     assert agent._unit_path().read_text(encoding="utf-8") == "old unit"
     assert agent.status({})["owner"] == "2024200001", "新版本弄坏的数据也换回来"
+
+
+@ON_THE_SERVER
+def test_no_room_for_a_backup(
+    systemd: Systemd, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    def full(*_: Any) -> None:
+        raise OSError(errno.ENOSPC, "No space left on device")
+
+    become("2.3.0-a", monkeypatch)
+    agent.begin({**ME, "data": luggage(tmp_path)})
+    become("2.4.0-b", monkeypatch)
+    monkeypatch.setattr(shutil, "copytree", full)
+    with pytest.raises(RucScoreError, match="硬盘可能满了"):
+        agent.switch(ME)
+    assert systemd.running == "2.3.0-a", "停下来了，就要让它重新运行"
+
+
+@ON_THE_SERVER
+def test_broken_off_in_the_middle(
+    systemd: Systemd, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """服务器正好在换数据的时候重启了：原来的不能丢，留下的副本也不能一直留着。"""
+    become("2.3.0-a", monkeypatch)
+    agent.begin({**ME, "data": luggage(tmp_path)})
+    agent.DATA.rename(agent.BASE / "data.old")
+    for name in ("data.new", "data.before"):
+        (agent.BASE / name).mkdir()
+    with agent._alone():
+        assert agent.status({})["owner"] == "2024200001"
+    assert not list(agent.BASE.glob("data.*"))
+
+
+def test_reason_is_from_this_start(systemd: Systemd) -> None:
+    """日志里最后一行可能是很久以前写的，不能当成这次没能启动的原因。"""
+    agent.DATA.mkdir()
+    log = agent.DATA / "ruc-score.log"
+    assert agent._last_words(agent._log_size()) == "没有留下日志"
+    log.write_text("已启动，版本 2.3.0\n", encoding="utf-8")
+    before = agent._log_size()
+    assert agent._last_words(before) == "没有留下日志"
+    with log.open("a", encoding="utf-8") as file:
+        file.write("读不出状态文件\n")
+    assert agent._last_words(before) == "读不出状态文件"
 
 
 @ON_THE_SERVER
@@ -240,6 +326,7 @@ def test_one_after_another(systemd: Systemd) -> None:
         (None, {"ok": 1}),
         (RucScoreError("原因"), {"error": "原因"}),
         (agent.Taken("搬走了"), {"error": "搬走了", "taken": True}),
+        (OSError(errno.ENOSPC, "No space left on device"), {"error": "服务器的硬盘满了"}),
     ],
 )
 def test_answers_are_json(
@@ -259,7 +346,8 @@ def test_answers_are_json(
     monkeypatch.setattr(sys, "argv", ["agent", "start"])
     monkeypatch.setattr(sys, "stdin", SimpleNamespace(buffer=io.BytesIO(b'{"move": "x"}')))
     agent.main()
-    assert json.loads(capsys.readouterr().out) == answer
+    mark, text = capsys.readouterr().out.splitlines()
+    assert (mark, json.loads(text)) == (MARK, answer)
 
 
 def test_settings_of_the_server_itself_do_not_count(

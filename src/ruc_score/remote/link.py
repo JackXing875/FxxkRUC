@@ -5,29 +5,27 @@ from __future__ import annotations
 import http.client
 import io
 import socket
-from threading import BoundedSemaphore, Lock
+from threading import Lock
 from typing import Any, NamedTuple, cast
 
 from ruc_score.config import Config
 from ruc_score.errors import ServerError
-from ruc_score.remote import deploy
+from ruc_score.remote import MARK, deploy
 from ruc_score.remote.place import Place
 from ruc_score.remote.ssh import Address, Connection, Dropped, Key, LoginRefused, connect
 from ruc_score.storage import Vault
 
-AT_ONCE = 4
-"""同时最多几个请求。面板自己的线程有限，不能都耗在等服务器上。"""
-
 # 把请求原样交给那边的面板，再把回答原样拿回来。不用 SSH 转发，因为有的服务器关掉了它
-_PIPE = """
+_PIPE = f"""
 import os, shutil, socket, sys
 line = socket.socket(socket.AF_UNIX)
 line.settimeout(float(sys.argv[1]))
 try:
-    line.connect(f"/run/user/{os.getuid()}/ruc-score.sock")
+    line.connect("/run/user/%d/ruc-score.sock" % os.getuid())
 except OSError:
     sys.exit(7)
 line.sendall(sys.stdin.buffer.read())
+print({MARK!r}, flush=True)
 shutil.copyfileobj(line.makefile("rb"), sys.stdout.buffer)
 """
 
@@ -51,7 +49,6 @@ class Link:
         self._move = place.move
         self._connection: Connection | None = None
         self._connecting = Lock()
-        self._slots = BoundedSemaphore(AT_ONCE)
 
     def connection(self) -> Connection:
         """现在的连接，断了就重连。"""
@@ -77,36 +74,32 @@ class Link:
         order |= {"move": self._move, "who": self._key.fingerprint}
         return deploy.ask(self.connection(), command, order, build=build)
 
-    def remove(self) -> None:
-        """把那边的删掉，以后也不再登录。"""
-        deploy.remove(self.connection(), self._move, self._key)
+    def remove(self, connection: Connection) -> bool:
+        """把那边的删掉，以后也不再登录，见 :func:`deploy.remove`。"""
+        return deploy.remove(connection, self._move, self._key)
 
     def ask(self, method: str, target: str, body: bytes = b"", *, timeout: float = 15) -> Reply:
         """访问那边的面板。没有等到回答就不再重发，因为那边可能已经照做了。"""
-        if not self._slots.acquire(blocking=False):
-            raise ServerError("前面的操作服务器还没有做完，等一下再试")
-        try:
-            headers = [
-                f"{method} {target} HTTP/1.1",
-                "Host: localhost",
-                "X-RUC-Score: 1",
-                "Connection: close",
-                "Content-Type: application/json",
-                f"Content-Length: {len(body)}",
-            ]
-            done = self.connection().run(
-                *(f"{deploy.BASE}/current/bin/python", "-I", "-S", "-c", _PIPE, str(timeout)),
-                data="\r\n".join([*headers, "", ""]).encode() + body,
-                timeout=timeout + 5,
-            )
-        finally:
-            self._slots.release()
+        headers = [
+            f"{method} {target} HTTP/1.1",
+            "Host: localhost",
+            "X-RUC-Score: 1",
+            "Connection: close",
+            "Content-Type: application/json",
+            f"Content-Length: {len(body)}",
+        ]
+        done = self.connection().run(
+            *(f"{deploy.BASE}/current/bin/python", "-I", "-S", "-c", _PIPE, str(timeout)),
+            data="\r\n".join([*headers, "", ""]).encode() + body,
+            timeout=timeout + 5,
+        )
         if done.code in {7, 126, 127}:  # 连不上那个套接字，或者连 Python 都没有了
             raise NotRunning("服务器上的程序没有在运行")
         if not done.ok:
             raise ServerError("服务器上的程序太久没有回答，过一会儿再试")
+        _, _, answer = done.raw.partition(f"{MARK}\n".encode())
         try:
-            response = http.client.HTTPResponse(cast(socket.socket, _Received(done.raw)))
+            response = http.client.HTTPResponse(cast(socket.socket, _Received(answer)))
             response.begin()
             return Reply(response.status, response.read())
         except http.client.HTTPException:

@@ -20,6 +20,7 @@ from typing import Any
 import ruc_score
 from ruc_score import __version__
 from ruc_score.errors import ServerError
+from ruc_score.remote import MARK
 from ruc_score.remote.ssh import Address, Connection, Done, Key, LoginRefused, connect
 
 USER = "ruc-score"
@@ -37,6 +38,7 @@ CHECKSUMS = {
     "aarch64": "6ba18019c976442543df14609e3c8d32943a85dff417900cea3fc9290a61748d",
 }
 SPACE_MB = 500
+"""装一个版本要留出的地方。装好就用不了这么多了。"""
 TOO_OLD = "这台服务器的系统太旧了，请在云控制台里重装成 Ubuntu 22.04、24.04 或者 Debian 12"
 
 Report = Callable[[str], None]
@@ -53,22 +55,22 @@ class Machine:
 
 def examine(connection: Connection) -> Machine:
     """看看服务器是什么样的。不合适就说明原因，这时还什么都没有改。"""
-    done = _script(connection, "probe.sh")
+    done = _script(connection, "probe.sh", package()[0])
     found = dict(line.split("=", 1) for line in done.output.splitlines() if "=" in line)
     if found.get("system") != "Linux":
-        raise ServerError("只能放到 Linux 服务器上")
+        raise Refused("只能放到 Linux 服务器上")
     if found.get("machine") not in CHECKSUMS:
-        raise ServerError(f"不支持这台服务器的处理器（{found.get('machine')}）")
+        raise Refused(f"不支持这台服务器的处理器（{found.get('machine')}）")
     if _version(found.get("systemd")) < (239,) or _version(found.get("glibc")) < (2, 28):
         name = found.get("name")
-        raise ServerError(f"{TOO_OLD}。现在是 {name}" if name else TOO_OLD)
+        raise Refused(f"{TOO_OLD}。现在是 {name}" if name else TOO_OLD)
     missing = [tool for tool in ("tar", "gzip", "sha256sum", "loginctl") if not found.get(tool)]
     if missing or not any(found.get(tool) for tool in ("curl", "wget", "python3")):
-        raise ServerError(f"这台服务器上缺少 {'、'.join(missing) or 'curl'}，请先装上")
-    if int(found.get("space") or 0) < SPACE_MB:
-        raise ServerError(f"服务器的硬盘快满了，至少要空出 {SPACE_MB} MB")
+        raise Refused(f"这台服务器上缺少 {'、'.join(missing) or 'curl'}，请先装上")
+    if not found.get("ready") and int(found.get("space") or 0) < SPACE_MB:
+        raise Refused(f"服务器的硬盘快满了，至少要空出 {SPACE_MB} MB")
     if found.get("existing"):
-        raise ServerError(
+        raise Refused(
             f"服务器上的 {connection.address.user} 自己装过一份 RUC-Score，两份会互相挤掉登录。"
             "请先在那边运行 ruc-score autostart --off"
         )
@@ -126,12 +128,14 @@ def install(connection: Connection, machine: Machine, report: Report) -> None:
     _insist(done, "没能装上程序")
 
 
-def remove(connection: Connection, move: str, key: Key) -> None:
+def remove(connection: Connection, move: str, key: Key) -> bool:
     """停下来，全部删掉，这台电脑的钥匙也不能再登录。
 
-    要是后来有别的电脑搬来了自己的，就不动它，只收回钥匙。
+    别的电脑搬来的，或者别的电脑也连着的，就不动它，只收回钥匙。后一种情况返回 ``True``。
     """
-    _insist(_script(connection, "remove.sh", move, key.line), "没能删掉服务器上的程序")
+    done = _script(connection, "remove.sh", move, key.line, key.fingerprint)
+    _insist(done, "没能删掉服务器上的程序")
+    return "shared" in done.output.splitlines()
 
 
 def ask(
@@ -140,9 +144,10 @@ def ask(
     """让服务器上的程序做一件事，见 ``agent.py``。``build`` 不写就是正在用的那个版本。"""
     python = f"{BASE}/{build or 'current'}/bin/python"
     data = json.dumps(order or {}).encode()
-    done = connection.run(python, "-m", "ruc_score.remote.agent", command, data=data, timeout=240)
+    module = ("-I", "-m", "ruc_score.remote.agent")  # -I：那个目录里别的 .py 文件不算数
+    done = connection.run(python, *module, command, data=data, timeout=240)
     try:
-        answer: dict[str, Any] = json.loads(done.output)
+        answer: dict[str, Any] = json.loads(done.output.rpartition(f"{MARK}\n")[2])
     except ValueError:
         if done.code in {126, 127}:
             raise NotInstalled("服务器上的程序不见了") from None
@@ -153,7 +158,7 @@ def ask(
 
 
 class Refused(ServerError):
-    """服务器上的程序收到了，但是做不了，已经说明了原因。"""
+    """连得上服务器，但是要它做的事做不了，已经说明了原因。"""
 
 
 class Taken(ServerError):
@@ -211,7 +216,7 @@ def _text(name: str) -> str:
 
 def _insist(done: Done, problem: str) -> None:
     if not done.ok:
-        raise ServerError(f"{problem}：{done.reason}")
+        raise Refused(f"{problem}：{done.reason}")
 
 
 def _version(text: str | None) -> tuple[int, ...]:

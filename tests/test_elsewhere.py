@@ -166,11 +166,13 @@ def test_out_of_contact(panel: Panel, client: FlaskClient) -> None:
     assert state["picks"]["phase"] == "unknown"
     answer = client.post("/api/check", headers=HEADERS, json={})
     assert (answer.status_code, "连接服务器" in answer.json["error"]) == (400, True)
-    assert panel.standing() == "ok"
+    assert panel.standing() == "unsure"
+    download = client.get("/api/export.csv")
+    assert download.status_code == 200, "页面上看得到的，就能导出"
+    assert "逻辑学导论" in download.text
     assert panel.server
-    for link in ("lost", "gone", "refused", "taken"):
-        panel.server.link = link
-        assert panel.standing() == "lost"
+    panel.server.link = "ok"
+    assert panel.standing() == "ok"
 
 
 # ---- 这边不能再用登录态 ----
@@ -340,9 +342,9 @@ def test_icon(panel: Panel, config: Config, monkeypatch: pytest.MonkeyPatch, far
 
     app = desktop.App(config, Ui)
     app._panel = panel
-    assert app.away
     server = panel.server
     assert server
+    assert app.continues
     account = {"account": {"name": "林知夏"}}
     changes = [{"course": {"id": "a"}}, {"course": {"id": "b"}}]
     server._latest = {**account, "history": [{"unseen": True, "changes": changes}]}
@@ -354,8 +356,10 @@ def test_icon(panel: Panel, config: Config, monkeypatch: pytest.MonkeyPatch, far
     server.last_result = Result(Status.LOGIN_REQUIRED, "登录已过期")
     app.refresh()
     assert "登录过期了" in tips[-1][1]
-    server.link = "lost"
-    app.refresh()
-    assert "连不上服务器" in tips[-1][1]
+    for link, words in (("lost", "连不上服务器"), ("gone", "没有在查分了"), ("newer", "新版本")):
+        server.link = link
+        app.refresh()
+        assert words in tips[-1][1]
+        assert app.continues == (link == "newer")
     panel.check_soon()
     assert far.asked[-1][:2] == ("POST", "/api/check")

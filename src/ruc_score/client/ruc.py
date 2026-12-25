@@ -97,6 +97,8 @@ class RucClient:
         self.courses = CourseCenter(self.jw)
         self.items = dict(items or {})
         """分项成绩的编号与名称。"""
+        self.on_renewal: Callable[[], None] = lambda: None
+        """换了新 token，旧的可能马上就作废了，要赶紧存下来。"""
         self._clock = clock
 
     # ---- 登录态 ----
@@ -137,6 +139,7 @@ class RucClient:
         self.jw.token = self.cas.exchange()
         self.session.renewed_at = self.session.silent_at = self._clock()
         self._identify()
+        self.on_renewal()
         log.info("静默登录成功")
 
     def export(self) -> Session:
@@ -160,6 +163,7 @@ class RucClient:
             self.jw.whoami()
         else:
             self.session.renewed_at = self._clock()
+            self.on_renewal()
 
     def _identify(self) -> None:
         me = self.jw.whoami()

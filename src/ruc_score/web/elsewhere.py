@@ -68,6 +68,8 @@ def relay(server: Server, request: Request) -> Response | tuple[Response, int] |
     if found is None:
         return jsonify(error="没有这个地址", code=""), 404
     (method, target), timeout = found
+    if target.startswith("/api/export.") and not server.reachable:
+        return None  # 页面上显示的是这台电脑留的底，导出的也用它
     asked = {name: request.args[name] for name in ("round", "category") if name in request.args}
     body = json.dumps(request.get_json(silent=True)).encode() if method != "GET" else b""
     reply = server.relay(

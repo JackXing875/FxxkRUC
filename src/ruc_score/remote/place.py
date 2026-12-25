@@ -40,6 +40,12 @@ class Place:
     """登录服务器用的私钥，加密过的。"""
     with_password: bool = False
     """保存在这台电脑上的学校密码，本人让不让一起搬过去。"""
+    over: str = ""
+    """搬去的时候那边已经有一份，本人同意换掉的是哪一次搬来的。"""
+    removing: bool = False
+    """已经让那边全部删掉，还没有收到回答。钥匙是最后删的，所以之后要是登录不了，就是删完了。"""
+    stopped: bool = False
+    """确定那边没有在运行，只是还没有删掉。"""
 
     @property
     def away(self) -> bool:
@@ -65,7 +71,7 @@ class Place:
         return self
 
     def turn(self, phase: Phase, home: Path) -> Place:
-        return replace(self, phase=phase).save(home)
+        return replace(self, phase=phase, removing=False).save(home)
 
 
 def forget(home: Path) -> None:

@@ -248,7 +248,7 @@ def create_app(panel: Panel) -> Flask:
         actions = {
             "answer": lambda: server.answer(str(_body().get("choice"))),
             "dismiss": server.dismiss_setup,
-            "retry": server.nudge,
+            "retry": server.retry,
             "back": server.bring_back,
             "stay": server.stay,
             "give-up": server.give_up,

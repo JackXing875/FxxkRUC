@@ -136,9 +136,10 @@ class App:
             self._panel.leaving.set()
 
     @property
-    def away(self) -> bool:
-        """查分和选课在服务器上运行。"""
-        return self._panel is not None and self._panel.away
+    def continues(self) -> bool:
+        """退出以后，查分和选课还在服务器上运行。"""
+        server = self._panel.server if self._panel else None
+        return server is not None and server.running
 
     def starts_with_windows(self) -> bool:
         return autostart.enabled()
@@ -179,7 +180,7 @@ class App:
         words = {
             "signed_out": "还没有登录",
             "expired": "登录过期了，查分停着",
-            "lost": "连不上服务器",
+            "unsure": panel.server.plight if panel.server else "",
             "ok": f"{found}，在服务器上运行" if panel.away else found,
         }
         return f"RUC-Score：{words[panel.standing()]}"

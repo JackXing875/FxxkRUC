@@ -18,7 +18,7 @@ from concurrent.futures import CancelledError
 from dataclasses import dataclass
 from pathlib import Path
 from threading import Lock, Thread
-from typing import Any, TypeVar, cast
+from typing import Any, Literal, TypeVar, cast
 
 import asyncssh
 
@@ -214,15 +214,22 @@ def host_key(address: Address) -> Key:
     return Key(found)
 
 
-def known(address: Address, key: Key, path: Path | None = None) -> bool:
-    """本人以前用别的 SSH 软件连过这台服务器，已经确认过它的身份。"""
+Met = Literal["same", "changed", "never"]
+
+
+def met(address: Address, key: Key, path: Path | None = None) -> Met:
+    """本人以前用别的 SSH 软件连过这个地址吗？连过的话，指纹和那时一样不一样。"""
     path = path or Path.home() / ".ssh/known_hosts"
     try:
         hosts = asyncssh.import_known_hosts(path.read_text(encoding="utf-8"))
         trusted, *_ = hosts.match(address.host, "", None if address.port == 22 else address.port)
-        return key.raw.public_data in {one.public_data for one in trusted}
     except (OSError, ValueError):
-        return False
+        return "never"
+    # 一台服务器有好几种钥匙，记下的是另一种的话，比不出来
+    before = {one.public_data for one in trusted if Key(one).kind == key.kind}
+    if not before:
+        return "never"
+    return "same" if key.raw.public_data in before else "changed"
 
 
 def connect(

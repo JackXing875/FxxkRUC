@@ -15,7 +15,7 @@ import tomlkit
 
 from ruc_score import __version__
 from ruc_score.errors import ServerError
-from ruc_score.remote import deploy
+from ruc_score.remote import MARK, deploy
 from ruc_score.remote.deploy import Machine
 from ruc_score.remote.ssh import Address, Done, Key, LoginRefused
 
@@ -69,6 +69,7 @@ def test_suitable_servers() -> None:
     assert (sudo.arch, sudo.admin) == ("aarch64", ("sudo", "-n"))
     assert deploy.examine(probe(uid="1000", sudo="")).admin is None
     assert deploy.examine(probe(curl="", python3="/usr/bin/python3"))
+    assert deploy.examine(probe(space="120", ready="yes")), "已经装好的，不用再占地方"
 
 
 @pytest.mark.parametrize(
@@ -87,7 +88,7 @@ def test_suitable_servers() -> None:
     ],
 )
 def test_unsuitable_servers(changes: dict[str, str], problem: str) -> None:
-    with pytest.raises(ServerError, match=problem):
+    with pytest.raises(deploy.Refused, match=problem):  # 连得上，和连不上不是一回事
         deploy.examine(probe(**changes))
 
 
@@ -156,27 +157,39 @@ def test_install() -> None:
 
 def test_problems_are_passed_on() -> None:
     wire = Wire(Done(1, "正在下载 Python（0 / 32 MB）\n".encode(), "下载不下来。过一会儿再试"))
-    with pytest.raises(ServerError, match="没能装上 Python：下载不下来"):
+    with pytest.raises(deploy.Refused, match="没能装上 Python：下载不下来"):
         deploy.install(wire, Machine("", "x86_64", ()), lambda _: None)
 
 
 # ---- 让它做事 ----
 
 
+def answer(text: str, before: str = "") -> Done:
+    return Done(0, f"{before}{MARK}\n{text}\n".encode(), "")
+
+
 def test_asking() -> None:
-    wire = Wire(Done(0, json.dumps({"version": "1"}).encode(), ""))
+    wire = Wire(answer('{"version": "1"}'))
     assert deploy.ask(wire, "status") == {"version": "1"}
     assert wire.commands[0][0].endswith("/current/bin/python")
-    deploy.ask(wire := Wire(Done(0, b"{}", "")), "begin", {"move": "x"}, build="2.3.0-abc")
+    assert wire.commands[0][1] == "-I", "主目录里要是有个 random.py，不能用到它"
+    deploy.ask(wire := Wire(answer("{}")), "begin", {"move": "x"}, build="2.3.0-abc")
     assert wire.commands[0][0].endswith("/2.3.0-abc/bin/python")
     assert json.loads(wire.data[0]) == {"move": "x"}
+
+
+def test_server_that_greets_everyone() -> None:
+    """有的人让服务器一登录就显示几句话，里面可能也有像是回答的东西。"""
+    greeting = 'Welcome!\n{"version": "0"}\n'
+    wire = Wire(answer('{"version": "1"}', before=greeting))
+    assert deploy.ask(wire, "status") == {"version": "1"}
 
 
 @pytest.mark.parametrize(
     ("done", "expected"),
     [
-        (Done(0, b'{"error": "why"}', ""), deploy.Refused),
-        (Done(0, b'{"error": "why", "taken": true}', ""), deploy.Taken),
+        (answer('{"error": "why"}'), deploy.Refused),
+        (answer('{"error": "why", "taken": true}'), deploy.Taken),
         (Done(127, b"", "sh: 1: .local/share/ruc-score/current: not found"), deploy.NotInstalled),
         (Done(1, b"", "MemoryError"), ServerError),
         (Done(0, b"Welcome!", ""), ServerError),
@@ -190,8 +203,10 @@ def test_bad_answers(done: Done, expected: type[Exception]) -> None:
 
 def test_removing_says_whose_it_is() -> None:
     wire, key = Wire(), Key.generate()
-    deploy.remove(wire, "move-1", key)
-    assert wire.commands == [("sh", "-s", "--", "move-1", key.line)]
+    assert not deploy.remove(wire, "move-1", key)
+    assert wire.commands == [("sh", "-s", "--", "move-1", key.line, key.fingerprint)]
+    assert deploy.remove(Wire(Done(0, b"Welcome!\nshared\n", "")), "move-1", key)
+    assert not deploy.remove(Wire(Done(0, b"a shared computer\n", "")), "move-1", key)
 
 
 # ---- 装上去的内容 ----

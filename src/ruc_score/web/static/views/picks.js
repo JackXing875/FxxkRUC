@@ -24,7 +24,7 @@ export default function picks(root, actions) {
   const shelf = h('section', { class: 'section finder', hidden: true });
   root.append(shelf);
   const places = slot(shelf);
-  const filters = h('div', { class: 'row tools' }, search, h('label', { class: 'check' }, vacant, '只看有名额的'), h('button', { onclick: () => look() }, '刷新人数'));
+  const filters = h('div', { class: 'row tools' }, search, h('label', { class: 'check' }, vacant, '只看有名额的'), h('button', { onclick: busy(() => look()) }, '刷新人数'));
   shelf.append(filters);
   const found = slot(shelf);
   const notes = slot(root, { class: 'notes asides' });

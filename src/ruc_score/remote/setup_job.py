@@ -138,6 +138,7 @@ class Setup:
             if found["owner"] and self._ask_which(found) == "theirs":
                 self._next(4)
                 return replace(place, phase="there", move=found["move"])
+            place = replace(place, over=found["move"])
             self._next(3)
             _insist_school(connection, build)
         self._next(4)

@@ -382,6 +382,13 @@ def test_desktop_command_does_not_splice_text_into_scripts(
         assert nasty in command  # 作为独立参数传入，不经过 shell
 
 
+def test_text_is_never_an_option(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(desktop.platform, "system", lambda: "Linux")
+    monkeypatch.setattr(desktop.shutil, "which", lambda name: f"/usr/bin/{name}")
+    command = desktop._command("--icon=/etc/passwd", "text", "")
+    assert command[-3:] == ["--", "--icon=/etc/passwd", "text"]
+
+
 # ---- 分发 ----
 
 

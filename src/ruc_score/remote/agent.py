@@ -1,6 +1,6 @@
 """在服务器上运行的这一头：``python -m ruc_score.remote.agent <命令>``。
 
-本人的电脑通过 SSH 运行它，从标准输入给它一个 JSON，它在标准输出上回答一个 JSON。
+本人的电脑通过 SSH 运行它，从标准输入给它一个 JSON，它在标准输出上写一行记号，再回答一个 JSON。
 每条命令都可以重复运行，断在中间的话再来一次就好；连接断了，已经开始的也会做完。
 
 可能有几台电脑连着同一台服务器，所以每条命令都带着 ``move`` 和 ``who``：要管的是哪一次
@@ -17,11 +17,13 @@
 from __future__ import annotations
 
 import contextlib
+import errno
 import http.client
 import json
 import logging
 import os
 import shutil
+import signal
 import socket
 import subprocess
 import sys
@@ -34,7 +36,7 @@ from ruc_score import __version__, doctor, logs, messages, web
 from ruc_score.config import Config, load_config
 from ruc_score.errors import RucScoreError
 from ruc_score.notify import desktop
-from ruc_score.remote import carry
+from ruc_score.remote import MARK, carry
 from ruc_score.remote.outbox import Outbox
 from ruc_score.storage import write_private
 
@@ -48,6 +50,8 @@ MOVE = "move-id"
 """数据是哪一次搬来的。"""
 TAKEN = "taken-by"
 """哪台电脑把它搬走了。在那以后，别的电脑不能又让它运行起来。"""
+COMPUTERS = "computers"
+"""哪几台电脑连着，每台一个空文件，时间是最近一次来的时候。删除时 ``remove.sh`` 要看它。"""
 HELLO = "say-hello"
 """刚搬来，启动以后要从这里发一条通知，看看各个渠道收不收得到。"""
 UNIT = "ruc-score.service"
@@ -72,6 +76,10 @@ def main() -> None:
         answer = {"error": str(exc), "taken": True}
     except RucScoreError as exc:
         answer = {"error": str(exc)}
+    except OSError as exc:
+        full = exc.errno in {errno.ENOSPC, errno.EDQUOT}
+        answer = {"error": "服务器的硬盘满了" if full else f"服务器上读写文件出错：{exc}"}
+    print(MARK)
     print(json.dumps(answer))
 
 
@@ -79,11 +87,15 @@ class Taken(RucScoreError):
     """已经由另一台电脑接手了。"""
 
 
+ANOTHERS = "服务器上现在运行的，是从另一台电脑搬来的"
+
+
 # ---- 常驻 ----
 
 
 def serve() -> None:
     """由 systemd 启动，一直运行。只听一个套接字文件，别的用户和外面都连不上。"""
+    signal.signal(signal.SIGTERM, signal.default_int_handler)  # 停的时候和按 Ctrl+C 一样
     logs.configure(logs.to_file(DATA))
     outbox = Outbox(_moved())
     desktop.present = outbox.put
@@ -119,17 +131,30 @@ def school(_: Answer) -> Answer:
 
 
 def begin(order: Answer) -> Answer:
-    """把搬来的东西放好，开始运行。同一次搬家只放一遍：它可能已经开始运行，又记下了新的。"""
-    if _moved() != order["move"]:
+    """把搬来的东西放好，开始运行。同一次搬家只放一遍：它可能已经开始运行，又记下了新的。
+
+    原来就有的，只有本人同意换掉的那一份能换。搬到一半过了几天才接着搬的话，那里可能已经
+    是从另一台电脑搬来的了。
+    """
+    if _moved() == order["move"]:
+        _insist_ours(order)
+    elif _moved() != order["over"]:
+        raise Taken(ANOTHERS)
+    else:
         arriving = BASE / "data.new"
-        shutil.rmtree(arriving, ignore_errors=True)
         carry.unpack(_config(arriving), order["data"])
         write_private(arriving / MOVE, order["move"].encode())
         write_private(arriving / HELLO, b"")
         _stop()
         _replace(arriving, DATA)
     _point_to(_build())
-    _launch()
+    (DATA / TAKEN).unlink(missing_ok=True)
+    try:
+        _launch()
+    except RucScoreError:  # 没有搬成，不能留着它自己反复地试
+        write_private(DATA / TAKEN, order["who"].encode())
+        _stop()
+        raise
     _tidy(_build())
     return {}
 
@@ -151,8 +176,11 @@ def switch(order: Answer) -> Answer:
         return start(order)
     _stop()
     kept = BASE / "data.before"
-    shutil.rmtree(kept, ignore_errors=True)
-    shutil.copytree(DATA, kept)
+    try:
+        shutil.copytree(DATA, kept)
+    except OSError:
+        _launch(unit)
+        raise RucScoreError("留不下备份，服务器的硬盘可能满了") from None
     _point_to(_build())
     try:
         _launch()
@@ -192,10 +220,11 @@ UNIT_TEXT = """\
 Description=RUC-Score
 
 [Service]
-ExecStart=%h/.local/share/ruc-score/current/bin/python -m ruc_score.remote.agent serve
+ExecStart=%h/.local/share/ruc-score/current/bin/python -I -m ruc_score.remote.agent serve
 Environment=TZ=Asia/Shanghai
 Restart=always
 RestartSec=10
+TimeoutStopSec=90
 
 [Install]
 WantedBy=default.target
@@ -214,7 +243,17 @@ def _alone() -> Iterator[None]:
     with (BASE / "lock").open("w") as file:
         if sys.platform != "win32":
             fcntl.flock(file, fcntl.LOCK_EX)
+        _settle()
         yield
+
+
+def _settle() -> None:
+    """上一次做到一半就断了的话（例如服务器正好重启），先收拾好。"""
+    old = BASE / "data.old"
+    if old.exists() and not DATA.exists():
+        old.rename(DATA)
+    for name in ("data.new", "data.old", "data.before"):
+        shutil.rmtree(BASE / name, ignore_errors=True)
 
 
 def _build() -> str:
@@ -234,16 +273,16 @@ def _note(name: str) -> str:
 
 
 def _insist_ours(order: Answer) -> None:
-    """说话的这台电脑还管不管得着这里的数据。"""
+    """说话的这台电脑还管不管得着这里的数据。管得着就记下它来过。"""
     if _moved() != order["move"]:
-        raise Taken("服务器上现在运行的，是从另一台电脑搬来的")
+        raise Taken(ANOTHERS)
     if _note(TAKEN) not in {"", order["who"]}:
         raise Taken("另一台电脑把它搬走了，在那台电脑上运行")
+    write_private(DATA / COMPUTERS / order["who"].replace("/", "_"), b"")
 
 
 def _replace(source: Path, target: Path) -> None:
     old = target.with_name("data.old")
-    shutil.rmtree(old, ignore_errors=True)
     if target.exists():
         target.rename(old)
     source.rename(target)
@@ -258,7 +297,8 @@ def _point_to(build: str) -> None:
 
 
 def _tidy(*builds: str) -> None:
-    """只留这几个版本，和它们用的 Python。"""
+    """新的已经在运行了：只留这几个版本和它们用的 Python，换之前留的那份数据也不要了。"""
+    shutil.rmtree(BASE / "data.before", ignore_errors=True)
     pythons = {(BASE / build / "bin/python").resolve().parent.parent.name for build in builds}
     for place in BASE.iterdir():
         installed = place.name.startswith("cpython-") or (place / "ready").exists()
@@ -271,13 +311,14 @@ def _launch(text: str = "") -> None:
     unit = _unit_path()
     unit.parent.mkdir(parents=True, exist_ok=True)
     unit.write_text(text or UNIT_TEXT, encoding="utf-8")
+    logged = _log_size()
     _systemctl("daemon-reload")
     _systemctl("enable", UNIT)
     _systemctl("restart", UNIT)
     deadline = time.monotonic() + START_SECONDS
     while not _healthy():
         if time.monotonic() > deadline:
-            raise RucScoreError(f"服务器上的程序没能启动：{_last_words()}")
+            raise RucScoreError(f"服务器上的程序没能启动：{_last_words(logged)}")
         time.sleep(0.3)
 
 
@@ -305,11 +346,17 @@ def _healthy() -> bool:
         return False
 
 
-def _last_words() -> str:
-    try:
-        lines = (DATA / logs.FILE).read_text(encoding="utf-8").strip().splitlines()
-    except FileNotFoundError:
-        lines = []
+def _log_size() -> int:
+    log = DATA / logs.FILE
+    return log.stat().st_size if log.exists() else 0
+
+
+def _last_words(since: int) -> str:
+    """这一次启动写下的最后一行。以前的不算，那说的是别的事。"""
+    text = b""
+    if _log_size() > since:
+        text = (DATA / logs.FILE).read_bytes()[since:]
+    lines = text.decode("utf-8", "replace").strip().splitlines()
     return lines[-1] if lines else "没有留下日志"
 
 

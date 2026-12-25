@@ -173,7 +173,7 @@ class Ui:
 
         def opening(*_: Any) -> None:
             startup.Checked = app.starts_with_windows()
-            leave.Text = "退出，服务器上照常运行" if app.away else "退出"
+            leave.Text = "退出，服务器上照常运行" if app.continues else "退出"
 
         menu.Popup += guarded(opening)
         return menu

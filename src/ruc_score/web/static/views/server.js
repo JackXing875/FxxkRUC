@@ -16,7 +16,7 @@ export default function whereabouts(root, actions) {
     await api(`server/${action}`, { method: 'POST', body });
     await actions.refresh();
   };
-  const button = (text, act, kind = '') => h('button', { type: 'button', class: kind, onclick: busy(act) }, text);
+  const button = (text, act, kind = '') => h('button', { type: 'button', id: `server-${text}`, class: kind, onclick: busy(act) }, text);
   const act = (text, action, kind) => button(text, () => send(action), kind);
   const go = (next) => {
     stage = next;
@@ -97,7 +97,7 @@ export default function whereabouts(root, actions) {
   }
 
   function loginForm() {
-    const { address, fingerprint, kind, known, user } = found;
+    const { address, fingerprint, kind, met } = found;
     const secret = h('div', { class: 'secret' });
     const file = h('input', { type: 'file', required: true });
     const ask = (way) =>
@@ -118,10 +118,12 @@ export default function whereabouts(root, actions) {
     };
     return [
       h('h3', null, `登录 ${address}`),
-      known
+      met === 'same'
         ? h('p', { class: 'hint' }, '这台电脑以前连过它，指纹没有变。')
         : [
-            h('p', { class: 'hint' }, clauses('第一次连接这台服务器，它的指纹是')),
+            met === 'changed' &&
+              h('p', { class: 'problem' }, clauses('这台电脑以前连过这个地址，但是指纹和那时不一样了。重装过系统，或者换过服务器，就会这样。都没有的话先不要继续，可能连到别人的机器上了。')),
+            h('p', { class: 'hint' }, met === 'changed' ? '现在的指纹是' : clauses('第一次连接这台服务器，它的指纹是')),
             h('p', { class: 'hint code' }, fingerprint),
             h('p', { class: 'hint' }, clauses('想确认没有连错，可以在云控制台的网页终端里运行下面这行，看到的应该一样：')),
             h('p', { class: 'hint code' }, `ssh-keygen -lf /etc/ssh/ssh_host_${kind}_key.pub`),
@@ -130,7 +132,7 @@ export default function whereabouts(root, actions) {
       form(
         [
           secret,
-          h('p', { class: 'hint' }, clauses(`只在安装时用 ${user} 登录这一次，不保存。能管理这台服务器的人看得到上面的成绩和登录信息，不要用别人的服务器。`)),
+          h('p', { class: 'hint' }, clauses('只在安装时用这一次，不保存。能管理这台服务器的人看得到上面的成绩和登录信息，不要用别人的服务器。')),
           state.account?.password_saved && [
             h('label', { class: 'check' }, along, '保存的学校密码也放到服务器上'),
             h('p', { class: 'hint' }, clauses('不勾的话，这台电脑上存的会删掉，下次续期要重新输入。')),
@@ -171,36 +173,38 @@ export default function whereabouts(root, actions) {
 
   // ---- 在服务器上 ----
 
-  function away({ confirmed_at: confirmed, doing, host, link, phase, problem }) {
+  function away({ confirmed_at: confirmed, doing, host, link, phase, problem, stopped, user }) {
     const say = (title, texts, ...buttons) => [
-      h('h3', null, title),
+      h('h3', { tabindex: '-1' }, title), // 点的按钮没有了，焦点就放到这里
       texts.filter(Boolean).map((text) => h('p', { class: 'hint' }, clauses(text))),
       h('div', { class: 'row' }, buttons),
     ];
     const last = confirmed ? `${since('最后一次确认在运行是', confirmed)}，之后怎么样不知道。` : '';
     const stuck = link === 'lost' || link in SHUT_OUT;
-    const busyWith = doing ? `${doing}。` : stuck ? `${problem}。会自动再试。` : '';
-    const leave = button('服务器已经不用了', abandon);
+    const now = (otherwise) => (doing ? `${doing}。` : otherwise); // 正在做什么；没在做的话，说说怎么了
+    const again = stuck ? `${problem}。会自动再试。` : '';
+    const leave = button(link in SHUT_OUT ? '改回在这台电脑上运行' : '服务器已经不用了', abandon);
 
-    if (phase === 'moving') return say(`正在搬到 ${host} 上`, [busyWith], stuck && act('再试', 'retry'), stuck && leave);
-    if (phase === 'leaving') return say('正在搬回这台电脑', [busyWith], stuck && act('再试', 'retry'), stuck && act('不搬了', 'stay'), stuck && leave);
+    if (phase === 'moving') return say(`正在搬到 ${host} 上`, [now(again)], stuck && act('再试', 'retry'), stuck && leave);
+    if (phase === 'leaving') return say('正在搬回这台电脑', [now(again)], stuck && act('再试', 'retry'), stuck && act('不搬了', 'stay'), stuck && leave);
     if (phase === 'left') {
-      const detail = doing ? `${doing}。` : `服务器上的程序还没有删掉：${problem || `正在连接 ${host}`}。会自动再试，服务器已经退掉的话就不用管它。`;
-      return say('在这台电脑上', [detail], act('再试', 'retry'), act('不用管它了', 'forget'));
+      const there = stopped ? '服务器上的程序已经停了，还没有删掉。' : `${host} 上的程序可能还在运行，还会照着清单选课。`;
+      const why = `${problem ? `${problem}。` : ''}会自动再试，服务器已经退掉的话就不用管它。`;
+      return say('在这台电脑上', [!(doing && stopped) && there, now(why)], act('再试', 'retry'), act('不用管它了', 'forget'));
     }
     if (link === 'ok') {
       const { monitor } = state;
       const alone = monitor.channels === 1 && monitor.desktop;
       const silent = '现在只设了在电脑上弹通知，电脑关着就收不到，最好再加一个手机上能收到的渠道。';
-      return say('在服务器上', [`在 ${host} 上运行，电脑关着也不影响。`, alone && silent], act('搬回这台电脑', 'back'));
+      return say('在服务器上', [`在 ${host} 上用 ${user} 这个用户运行，电脑关着也不影响。`, alone && silent], act('搬回这台电脑', 'back'));
     }
-    if (link in SHUT_OUT) return say(SHUT_OUT[link], [`${problem}。`, link !== 'taken' && last], act('再试', 'retry'), button('改回在这台电脑上运行', abandon));
-    if (link === 'lost') return say('连不上服务器', [`${problem}。会自动再试。`, last], act('再试', 'retry'), leave);
+    if (link in SHUT_OUT) return say(SHUT_OUT[link], [now(`${problem}。`), link !== 'taken' && last], act('再试', 'retry'), leave);
+    if (link === 'lost') return say('连不上服务器', [now(again), last], act('再试', 'retry'), leave);
     if (['newer', 'older'].includes(link)) {
       const meanwhile = '上面的照常运行，只是这里看不到最新的情况。';
-      return say('在服务器上', [`${problem}。`, meanwhile], act('再试', 'retry'), link === 'older' && act('搬回这台电脑', 'back'));
+      return say('在服务器上', [now(`${problem}。`), meanwhile], act('再试', 'retry'), link === 'older' && act('搬回这台电脑', 'back'));
     }
-    return say('在服务器上', [doing ? `${doing}。` : `正在连接 ${host}。`]);
+    return say('在服务器上', [now(`正在连接 ${host}。`)]);
   }
 
   /** 不等那边了，直接在这台电脑上运行。 */
@@ -240,8 +244,8 @@ export function lostContact(server) {
   const last = confirmed ? `${since('最后一次确认在运行是', confirmed)}。${kept}` : kept;
   if (phase === 'moving') return { title: '正在搬到服务器上', detail: doing ? `${doing}。` : problem ? `${problem}。` : '' };
   if (phase === 'leaving') return { title: '正在搬回这台电脑', detail: doing ? `${doing}。` : problem ? `${problem}。` : '' };
-  if (link === 'lost') return { title: '连不上服务器', detail: `不知道查分还在不在运行。${last}`, retry: true };
-  if (link in SHUT_OUT) return { title: SHUT_OUT[link], detail: `${problem}。${last}`, retry: true };
-  if (['newer', 'older'].includes(link)) return { title: '服务器上的版本不一样', detail: `${problem}。上面的照常运行，只是这里看不到最新的情况。`, retry: true };
+  if (link === 'lost') return { title: '连不上服务器', detail: `${doing || '不知道查分还在不在运行'}。${last}`, retry: true };
+  if (link in SHUT_OUT) return { title: SHUT_OUT[link], detail: `${doing || problem}。${last}`, retry: true };
+  if (['newer', 'older'].includes(link)) return { title: '服务器上的版本不一样', detail: `${doing || problem}。上面的照常运行，只是这里看不到最新的情况。`, retry: true };
   return { title: link === 'updating' ? '正在更新服务器上的程序' : '正在连接服务器', detail: last };
 }

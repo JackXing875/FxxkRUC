@@ -283,6 +283,8 @@ def write_private(path: Path, data: bytes) -> None:
     try:
         with os.fdopen(handle, "wb") as file:
             file.write(data)
+            file.flush()
+            os.fsync(file.fileno())  # 不等它真的写进硬盘就替换，断电后留下的可能是空文件
         _replace(Path(temp), path)
     except BaseException:
         with contextlib.suppress(OSError):

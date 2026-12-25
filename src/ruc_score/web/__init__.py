@@ -87,7 +87,7 @@ def hosting(
         except KeyboardInterrupt:  # 按了 Ctrl+C，或者被 systemd 停掉，都算正常退出
             pass
         finally:
-            panel.stop()
+            panel.stop(60 if at else 3)  # 服务器上没有人等着，正在查分或者选课就让它做完
             if url and not demo:
                 record.unlink(missing_ok=True)
             # 套接字要在服务器自己的线程里关。这时可能还有回复没收尾，它再报错也没有意义

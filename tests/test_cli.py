@@ -132,7 +132,9 @@ def test_commands_while_running_on_a_server(run, signed_in: LoginService, config
     code, output = run("status")
     assert (code, "服务器 203.0.113.7" in output) == (0, True)
     assert "数据结构" in run("show")[1], "留的底还能看"
-    assert "照常运行" in run("web", "--stop")[1]
+    assert "不受影响" in run("web", "--stop")[1]
+    Place("moving", "move-1", 1.0, *where, secret="00").save(config.home)
+    assert "搬到一半" in run("web", "--stop")[1]
 
 
 def test_errors_do_not_mix_with_piped_output(

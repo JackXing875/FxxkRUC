@@ -27,7 +27,7 @@ from ruc_score.remote.ssh import (
     Unfamiliar,
     connect,
     host_key,
-    known,
+    met,
 )
 
 PASSWORD = "pass-word-1"
@@ -270,12 +270,14 @@ def test_silent_server(monkeypatch: pytest.MonkeyPatch) -> None:
 
 def test_known_from_other_software(sshd: Sshd, tmp_path: Path) -> None:
     hosts = tmp_path / "known_hosts"
-    assert not known(sshd.address, sshd.key, hosts)
+    assert met(sshd.address, sshd.key, hosts) == "never"
     public = " ".join(sshd.key.line.split()[:2])
     hosts.write_text(f"[127.0.0.1]:{sshd.address.port} {public}\n", encoding="utf-8")
-    assert known(sshd.address, sshd.key, hosts)
-    assert not known(sshd.address, Key.generate(), hosts)
-    assert not known(Address("127.0.0.2", sshd.address.port, "root"), sshd.key, hosts)
+    assert met(sshd.address, sshd.key, hosts) == "same"
+    assert met(sshd.address, Key.generate(), hosts) == "changed", "要提醒，不能说是第一次连接"
+    another_kind = Key(asyncssh.generate_private_key("ecdsa-sha2-nistp256"))
+    assert met(sshd.address, another_kind, hosts) == "never", "比不出来"
+    assert met(Address("127.0.0.2", sshd.address.port, "root"), sshd.key, hosts) == "never"
 
 
 # ---- 运行命令 ----

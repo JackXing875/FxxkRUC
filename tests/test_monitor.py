@@ -11,7 +11,7 @@ from conftest import Clock, Inbox, sign_in
 from fake_ruc import FakeRuc, course, summary
 from ruc_score import storage
 from ruc_score.client import RucClient, jw
-from ruc_score.errors import StateError
+from ruc_score.errors import NetworkError, StateError
 from ruc_score.login import LoginService, PendingWeChat
 from ruc_score.models import Snapshot
 from ruc_score.monitor import OUTAGE_SECONDS, YIELD_SECONDS, Monitor, Result, Status
@@ -621,6 +621,28 @@ def test_night_only_keeps_the_login_alive(ruc: FakeRuc, ready: Monitor, clock: C
     assert ready.keep_alive().status is Status.IDLE
     assert ruc.count("renew") == 1
     assert ruc.count("findKccjList") == before
+
+
+@pytest.mark.parametrize("silently", [False, True])
+def test_new_token_is_kept_at_once(
+    silently: bool, ruc: FakeRuc, ready: Monitor, clock: Clock, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """换了新的，旧的马上就作废。查到一半程序被停掉的话，新的也不能丢。"""
+    kept: list[bool] = []
+
+    def fetch(client: RucClient, _: State) -> None:
+        client.ensure()
+        session = ready.store.load().session
+        kept.append(session is not None and session.token == client.jw.token)
+        raise NetworkError("学校的网站没有回应")
+
+    monkeypatch.setattr(ready, "_fetch", fetch)
+    clock.forward(3600)
+    if silently:
+        ruc.tokens.clear()
+    ready.check()
+    assert ruc.count("renew") == 1
+    assert kept == [True]
 
 
 def test_delays(ready: Monitor, clock: Clock) -> None:

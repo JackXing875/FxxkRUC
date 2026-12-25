@@ -158,15 +158,22 @@ class Monitor:
 
     @contextlib.contextmanager
     def _client(self, state: State) -> Iterator[RucClient]:
-        """用保存的登录态访问教务系统，离开时把续期过的存回去，中途出错也要存。"""
-        before = state.session.to_dict() if state.session else None
+        """用保存的登录态访问教务系统，续期过就存回去，中途出错、被迫退出也不能丢。"""
+        saved = state.session.to_dict() if state.session else None
+
+        def keep() -> None:
+            nonlocal saved
+            if client.jw.token and client.export().to_dict() != saved:
+                with self.store.update() as latest:
+                    self._save_session(latest, state, client)
+                saved = client.session.to_dict()
+
         client = self.login.client(state)
+        client.on_renewal = keep
         try:
             yield client
         finally:
-            if client.jw.token and client.export().to_dict() != before:
-                with self.store.update() as latest:
-                    self._save_session(latest, state, client)
+            keep()
 
     def _check(self, prompt: bool, force: bool) -> Result:
         with self._running:

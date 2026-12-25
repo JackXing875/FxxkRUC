@@ -29,7 +29,7 @@ from ruc_score.login import LoginService, PendingWeChat
 from ruc_score.models import CHINA, Course, Snapshot
 from ruc_score.monitor import Monitor, Result, Status
 from ruc_score.notify import CHANNELS, Notifier
-from ruc_score.remote.place import insist_here, runs_on
+from ruc_score.remote.place import Place, insist_here, runs_on
 from ruc_score.storage import State, Vault, export_session, generate_key
 
 log = logging.getLogger(__name__)
@@ -400,8 +400,13 @@ def autostart_command(off: bool) -> None:
 
 
 def _mention_server(config: Config) -> None:
-    if runs_on(config.home):
-        console.print("服务器上的查分和选课照常运行，要停下来，请在面板的「设置」里搬回这台电脑")
+    place = Place.load(config.home)
+    if place and place.phase == "there":
+        console.print(
+            "查分和选课放在服务器上，不受影响。要停下来，请在面板的「设置」里搬回这台电脑"
+        )
+    elif place and place.away:
+        console.print("[yellow]正搬到一半，两边可能都没有在运行[/yellow]，重新打开面板会接着搬")
 
 
 def _where_is_the_log(config: Config) -> str:

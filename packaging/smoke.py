@@ -66,7 +66,7 @@ def walk(profile: Path, program: Path) -> None:
     # 这个端口上什么也没有，能说清楚连不上，就说明连接服务器要用的组件都在
     nobody = {"address": "127.0.0.1", "port": "1", "user": "root"}
     answer = ask(first["url"], "POST", "/api/server/look", nobody)
-    check("127.0.0.1:1" in answer.get("error", ""), f"连接服务器的组件不对：{answer}")
+    check("端口上没有 SSH" in answer.get("error", ""), f"连接服务器的组件不对：{answer}")
 
     step("正在运行时升级")
     run(SETUP, *QUIET)

@@ -87,4 +87,4 @@ def _command(title: str, text: str, url: str) -> list[str]:
     program = shutil.which("notify-send")
     if not program:
         raise NotifyError("桌面通知：没有找到 notify-send，请安装 libnotify")
-    return [program, "--app-name=RUC-Score", title, text]
+    return [program, "--app-name=RUC-Score", "--", title, text]

@@ -38,8 +38,8 @@ if TYPE_CHECKING:
 HALT_SECONDS = 150
 """停下查分和选课时最多等多久。学校的网站慢的时候，一次查询就要一两分钟。"""
 
-Standing = Literal["ok", "signed_out", "expired", "lost"]
-"""图标上要不要提醒：没登录过，登录过期了，或者连不上那台服务器。"""
+Standing = Literal["ok", "signed_out", "expired", "unsure"]
+"""图标上要不要提醒：没登录过，登录过期了，或者那台服务器上现在怎么样不清楚。"""
 
 
 log = logging.getLogger(__name__)
@@ -94,10 +94,11 @@ class Panel:
         if self.server:
             self.server.start()
 
-    def stop(self) -> None:
+    def stop(self, timeout: float = 3) -> None:
+        """手上正在做的，最多等它 ``timeout`` 秒。"""
         if self.server:
             self.server.stop()
-        self._stop_threads(timeout=3)
+        self._stop_threads(timeout)
 
     def _launch(self) -> None:
         self._threads = [
@@ -195,8 +196,8 @@ class Panel:
 
     def standing(self) -> Standing:
         server = self.server if self.away else None
-        if server and server.link in {"lost", "gone", "refused", "taken"}:
-            return "lost"
+        if server and server.plight:
+            return "unsure"
         signed_in = server.signed_in() if server else None
         if signed_in is None:
             signed_in = self.monitor.store.load().session is not None
@@ -273,7 +274,7 @@ class Panel:
 
     def look_at_server(self, address: str, port: str, user: str) -> dict[str, Any]:
         """连上看一眼它的指纹，还没有把密码交给它。"""
-        from ruc_score.remote.ssh import Address, host_key, known
+        from ruc_score.remote.ssh import Address, host_key, met
 
         found = Address.parse(address, port, user)
         key = host_key(found)
@@ -283,7 +284,7 @@ class Panel:
             "user": found.user,
             "fingerprint": key.fingerprint,
             "kind": key.kind,
-            "known": known(found, key),
+            "met": met(found, key),
         }
 
     def set_up_server(
