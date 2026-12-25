@@ -124,7 +124,9 @@ def walk(profile: Path, program: Path) -> None:
 
     step("正在运行时卸载")
     run(program / "unins000.exe", *QUIET)
-    wait(lambda: not program.exists(), "程序的文件夹还在")
+    # 干活的是它复制出来的那一份，它自己早早就退出了。删掉文件夹以后，那边也还差几步
+    wait(lambda: not running("_unins.tmp"), "卸载程序没有退出")
+    check(not program.exists(), "程序的文件夹还在")
     for path in shortcuts:
         check(not path.exists(), f"{path} 还在")
     check(not registered(RUN_KEY, "RUC-Score"), "开机自启还在")
@@ -274,17 +276,21 @@ def certificate(path: Path) -> Path:
 
 def window(data: Path) -> str:
     """窗口打开了，或者没有 WebView2、改用了浏览器。"""
-    found = "tasklist", "/FI", "WINDOWTITLE eq RUC-Score", "/FI", "IMAGENAME eq RUC-Score.exe"
     log = data / "ruc-score.log"
 
     def seen() -> str:
-        listed = subprocess.run([*found, "/NH"], capture_output=True, check=True).stdout
-        if b"RUC-Score.exe" in listed:
+        if running("RUC-Score.exe", "/FI", "WINDOWTITLE eq RUC-Score"):
             return "窗口打开了"
         instead = "没有找到 WebView2" in log.read_text("utf-8")
         return "没有 WebView2，改用了浏览器" if instead else ""
 
     return str(wait(seen, "窗口没有打开"))
+
+
+def running(name: str, *more: str) -> bool:
+    """有没有叫这个名字的程序在运行。"""
+    command = ["tasklist", "/NH", "/FI", f"IMAGENAME eq {name}", *more]
+    return name.encode() in subprocess.run(command, capture_output=True, check=True).stdout
 
 
 def ask(url: str, method: str, path: str, body: dict[str, str] | None = None) -> Any:
