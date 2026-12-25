@@ -31,7 +31,7 @@ PROFILE = "XSMH0526_jwPublic.controller.UserIndexController.findUserDetailNew"
 RANKING = f"XSMH0527_{_XSD}.professionalRankingQuery"
 RANKING_TERMS = f"XSMH0527_{_XSD}.getStudentJczy013"
 ROLES = "ZYGL08_framework.security.controller.SysUserController.roleList"
-PROGRAM_TYPES = "ZYGL08_com.qzdatasoft.jwPublic.controller.JwPublicController.findPublicDic"
+DICTIONARIES = "ZYGL08_com.qzdatasoft.jwPublic.controller.JwPublicController.findPublicDic"
 
 ROUNDS = f"XSMH0303_{_CENTER}.findXsxkjdList"
 ENTRANCE = f"XSMH0303_{_CENTER}.findZxxkByEntry"
@@ -42,6 +42,13 @@ COMPANIONS = f"XSMH0303_{_CENTER}.findLlsjXkByRmdx"
 REMARK = f"XSMH0303_{_CENTER}.findZxKcByXxkc"
 SELECT = f"XSMH0303_{_CENTER}.saveStuXkByRmdx"
 SELECTED = f"XSMH0303_{_CENTER}.findXkResList"
+
+PERIODS = "XSMH0701_jw.xsd.xsdInfo.controller.XsdJsjyglController.searchPkgl002List"
+LESSONS = "XSMH0701_jw.xsd.xsdInfo.controller.XsdQxxkbController.searchOneXskbList"
+CALENDAR = (
+    "XSMH0701_com.qzdatasoft.jw.jczy.educationinfo.controller"
+    ".WeekCalendarInfoController.findWeekCalendarList"
+)
 
 # 前端启动时会下载一份 5 MB 的接口表来查地址。这里只内置用得到的几条，
 # 接口地址变更（404）时再去下载整张表自行纠正。
@@ -55,7 +62,7 @@ PATHS = {
     RANKING: "/jwxtpt/v1/xsd/cjgl_xsxdsq/professionalRankingQuery",
     RANKING_TERMS: "/jwxtpt/v1/xsd/cjgl_xsxdsq/getStudentJczy013",
     ROLES: "/sys/v1/sys/user/role/list",
-    PROGRAM_TYPES: "/jwxtpt/v1/jczy/jwPublic_dic/findPublicDic",
+    DICTIONARIES: "/jwxtpt/v1/jczy/jwPublic_dic/findPublicDic",
     ROUNDS: "/jwxtpt/v1/xsd/stuCourseCenterController/findXsxkjdList",
     ENTRANCE: "/jwxtpt/v1/xsd/stuCourseCenterController/findZxxkByEntry",
     CATEGORIES: "/jwxtpt/v1/xsd/stuCourseCenterController/findXsxkjdByOne",
@@ -65,6 +72,9 @@ PATHS = {
     REMARK: "/jwxtpt/v1/xsd/stuCourseCenterController/findZxKcByXxkc",
     SELECT: "/jwxtpt/v1/xsd/stuCourseCenterController/saveStuXkByRmdx",
     SELECTED: "/jwxtpt/v1/xsd/stuCourseCenterController/findXkResList",
+    PERIODS: "/jwxtpt/v1/xsd/xsdjsjygl_info/searchPkgl002List",
+    LESSONS: "/jwxtpt/v1/xsd/xsdqxxkb_info/searchOneXskbList",
+    CALENDAR: "/jwxtpt/v1/jczy/educationInfo_jxzlInfo/findWeekCalendarList",
 }
 
 _EXPIRED = {"401", "security.httpstatu.401.1006", "security.httpstatu.401.1005"}

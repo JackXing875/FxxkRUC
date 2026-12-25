@@ -5,7 +5,7 @@ build-backend = "hatchling.build"
 [project]
 name = "ruc-score"
 dynamic = ["version"]
-description = "中国人民大学成绩监控和自动选课：微信确认登录，出分即时通知，有名额就选，自带桌面版和本地面板"
+description = "中国人民大学成绩监控、自动选课、课表与作业截止提醒，自带桌面版和本地面板"
 readme = "README.md"
 requires-python = ">=3.10"
 license = "MIT AND OFL-1.1" # 面板里的 Poppins 字体是 OFL

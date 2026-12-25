@@ -113,7 +113,7 @@ export default function settings(root, actions) {
           channels,
           !draft.read_only && [h('h3', null, '添加渠道'), directory(draft.catalog, add)],
           h('h3', null, '通知里写多少'),
-          h('p', { class: 'hint' }, clauses('通知会经过第三方服务器，不想让分数出现在上面就选后两种。')),
+          h('p', { class: 'hint' }, clauses('选后两种可以隐藏分数和作业内容。「只提示有更新」也会隐藏课程名和截止时间。')),
           h('div', { class: 'samples', role: 'radiogroup', 'aria-label': '通知里写多少' }, Object.entries(DETAILS).map(detailChoice)),
         ),
         group(

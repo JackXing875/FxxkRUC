@@ -5,9 +5,10 @@ import picks from './views/picks.js';
 import { announceMove } from './views/server.js';
 import settings, { unsaved } from './views/settings.js';
 import simulator from './views/simulator.js';
+import timetable from './views/timetable.js';
 import transcript from './views/transcript.js';
 
-const VIEWS = { '': overview, transcript, simulator, picks, settings };
+const VIEWS = { '': overview, transcript, simulator, timetable, picks, settings };
 const main = document.getElementById('view');
 const corner = document.getElementById('account');
 const account = slot(corner);
@@ -51,7 +52,7 @@ const actions = {
   async update() {
     const { version: newer } = state.update;
     const texts = [
-      'RUC-Score 会关掉十几秒，装好以后自动打开。成绩、登录、设置和选课清单都会保留。',
+      'RUC-Score 会关掉十几秒，装好以后自动打开。成绩、登录、设置、课表、作业和选课清单都会保留。',
       unsaved() && '设置里有改动没有保存，更新以后就没有了。',
       [h('a', { href: `https://github.com/JackXing875/FxxkRUC/releases/tag/v${newer}`, target: '_blank', rel: 'noreferrer' }, '看看更新了什么')],
     ];

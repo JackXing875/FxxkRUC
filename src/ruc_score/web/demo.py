@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import contextlib
+import re
 import tempfile
 import time
 from collections.abc import Iterator
@@ -10,14 +11,16 @@ from dataclasses import replace
 from datetime import datetime, timedelta
 from pathlib import Path
 
-from ruc_score.client import CourseCenter, RucClient, Session
+from ruc_score.client import CourseCenter, RucClient, Session, Timetables
 from ruc_score.client.campus import GB, Usage
-from ruc_score.client.courses import Category, Door, Listing, Round, Section
+from ruc_score.client.courses import WEEKDAYS, Category, Door, Listing, Round, Section
 from ruc_score.client.jw import JwClient
+from ruc_score.client.timetable import Day, Lesson, Period, Semester, Timetable
 from ruc_score.config import Config, MonitorConfig
 from ruc_score.diff import Change, FieldChange
 from ruc_score.errors import LoginFailed
 from ruc_score.grading import point, summarize
+from ruc_score.homework import Homework, Notebook, notebook_store
 from ruc_score.login import LoginService, PendingPassword, PendingWeChat
 from ruc_score.models import CHINA, Course, Rank, Snapshot, Student
 from ruc_score.monitor import Monitor
@@ -75,6 +78,28 @@ CLASSES = """
 羽毛球（中级） | 02班 | 秦朗 | 1 | 星期五 7-8 节，1-16 周 | 世纪馆 | 30 | 30+60
 """
 
+# 课程 | 班 | 教师 | 时间 | 地点
+LESSONS = """
+史料研读 | 01班 | 沈怀瑾 | 星期一 1-2 节，1-16 周 | 教二2304
+全球史导论 | 01班 | 温若水 | 星期一 7-8 节，1-16 周 | 教二2110
+城市史专题 | 01班 | 顾之遥 | 星期二 3-4 节，1-16 周 | 教三3101
+博物馆学概论 | 01班 | 叶青 | 星期三 7-8 节，1-16 周 | 立德楼0603
+史料研读 | 01班 | 沈怀瑾 | 星期四 3-4 节，1-16 周，双周 | 教二2304
+学年论文 | 03班 | 陆鸣 | 星期四 9-10 节，1-16 周 | 人文楼0512
+全球史导论 | 01班 | 温若水 | 星期五 5-6 节，1-16 周，双周 | 教二2110
+"""
+WHEN = re.compile(r"星期(.) (\d+)-(\d+) 节，((\d+)-(\d+) 周(?:，([单双])周)?)")
+BLOCKS = ("08:00", "10:00", "12:00", "14:00", "16:00", "18:00", "19:40")
+"""第 1、3、5……节几点开始，后面一节紧接着，每节 45 分钟。"""
+
+# 课程 | 要交什么 | 几天以后截止 | 做完了没有
+HOMEWORK = """
+博物馆学概论 | 展览评述 | -2 | 做完了
+史料研读 | 读书报告，三千字 | 1 |
+城市史专题 | 街区走访的笔记 | 4 |
+全球史导论 | 期末论文 | 11 |
+"""
+
 NO_LOGIN = "演示里不用登录。想接着看，重新运行 ruc-score web --demo"
 
 
@@ -86,6 +111,7 @@ def demo_monitor() -> Iterator[Monitor]:
         monitor = Monitor(config, attended=True)
         state = _initial_state()
         monitor.store.save(state)
+        notebook_store(config).save(_notebook(state.owner))
         monitor.login = DemoLogin(config, monitor.store, DemoClient(state.session))
         yield monitor
 
@@ -117,7 +143,8 @@ class DemoLogin(LoginService):
 class DemoClient(RucClient):
     def __init__(self, session: Session | None) -> None:
         super().__init__(session)
-        self.courses = DemoCenter(self.jw)
+        self.courses = center = DemoCenter(self.jw)
+        self.timetables = DemoTimetables(self.jw, center)
         self._released = 0
         self._checks = 0
 
@@ -159,6 +186,15 @@ class DemoCenter(CourseCenter):
         self._opened = self._opened or time.time()
         return Listing(door, category, tuple(map(self._section, _classes()[category.code])))
 
+    def lessons(self) -> list[Lesson]:
+        """选上的班什么时候上课。"""
+        found = []
+        for line in (line for lines in _classes().values() for line in lines):
+            name, title, teacher, _, when, place, *_ = line.split(" | ")
+            if f"{name}/{title}" in self._selected:
+                found.append(_lesson(name, title, teacher, when, place))
+        return found
+
     def _section(self, line: str) -> Section:
         name, title, teacher, credit, when, place, capacity, count = line.split(" | ")
         id, (taken, _, delay) = f"{name}/{title}", count.partition("+")
@@ -190,6 +226,81 @@ class DemoCenter(CourseCenter):
 
     def select(self, listing: Listing, section: Section) -> None:
         self._selected |= {section.id, section.name}
+
+
+class DemoTimetables(Timetables):
+    """虚构的课表。不管哪天看，都是第 16 周；下学期的课表上，是刚刚选上的课。"""
+
+    def __init__(self, jw: JwClient, center: DemoCenter) -> None:
+        super().__init__(jw)
+        self._center = center
+
+    def semesters(self) -> list[Semester]:
+        return [
+            Semester("2026-2027-1", "2026-2027学年秋季学期", current=True),
+            Semester("2026-2027-2", "2026-2027学年春季学期"),
+        ]
+
+    def read(self, semester: Semester) -> Timetable:
+        today = datetime.now(CHINA).date()
+        monday = today - timedelta(days=today.weekday() + (15 if semester.current else -10) * 7)
+        lines = LESSONS.strip().splitlines()
+        return Timetable(
+            semester,
+            periods=tuple(
+                Period(first, first + 1, _clock(first), _clock(first + 1, 45))
+                for first in range(1, 2 * len(BLOCKS), 2)
+            ),
+            lessons=tuple(
+                [_lesson(*line.split(" | ")) for line in lines]
+                if semester.current
+                else self._center.lessons()
+            ),
+            days=tuple(
+                Day((monday + timedelta(days=day)).isoformat(), day // 7 + 1, _remark(day // 7 + 1))
+                for day in range(18 * 7)
+            ),
+        )
+
+
+def _remark(week: int) -> str:
+    return "考试周" if week > 16 else ""
+
+
+def _lesson(name: str, title: str, teacher: str, when: str, place: str) -> Lesson:
+    ((day, first, last, span, start, end, parity),) = WHEN.findall(when)
+    weeks = range(int(start), int(end) + 1)
+    return Lesson(
+        name=name,
+        day=WEEKDAYS.index(day) + 1,
+        first=int(first),
+        last=int(last),
+        starts=_clock(int(first)),
+        ends=_clock(int(last), 45),
+        weeks=tuple(week for week in weeks if not parity or week % 2 == (parity == "单")),
+        span=span,
+        title=title,
+        teacher=teacher,
+        place=place,
+        campus="中关村校区",
+    )
+
+
+def _clock(period: int, minutes: int = 0) -> str:
+    """第几节开始以后，再过几分钟是几点。"""
+    hour, minute = map(int, BLOCKS[(period - 1) // 2].split(":"))
+    at = hour * 60 + minute + 45 * ((period - 1) % 2) + minutes
+    return f"{at // 60:02}:{at % 60:02}"
+
+
+def _notebook(owner: str) -> Notebook:
+    notebook = Notebook()
+    for line in HOMEWORK.strip().splitlines():
+        course, what, days, done = (part.strip() for part in line.split("|"))
+        item = Homework(str(len(notebook.items)), course, what, owner=owner, done=bool(done))
+        item.set_due(_days_ago(-int(days), "23:59"), time.time())
+        notebook.items.append(item)
+    return notebook
 
 
 def _classes() -> dict[str, list[str]]:
@@ -270,6 +381,6 @@ def _initial_state() -> State:
 
 
 def _days_ago(days: int, clock: str) -> float:
-    day = datetime.now() - timedelta(days=days)
+    day = datetime.now(CHINA) - timedelta(days=days)
     hour, minute = map(int, clock.split(":"))
     return day.replace(hour=hour, minute=minute, second=0, microsecond=0).timestamp()

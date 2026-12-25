@@ -24,6 +24,7 @@ SLOW = 150.0
 """要等学校的网站回应的，最慢要这么久。"""
 
 EXPORT = "/api/export.json"
+TIMETABLE = "/api/timetable"
 
 RELAYED: dict[tuple[str, str], float] = {
     ("POST", "/api/check"): QUICK,
@@ -38,6 +39,11 @@ RELAYED: dict[tuple[str, str], float] = {
     ("DELETE", "/api/picks"): QUICK,
     ("POST", "/api/picks/again"): QUICK,
     ("POST", "/api/picks/now"): QUICK,
+    ("GET", TIMETABLE): QUICK,
+    ("POST", TIMETABLE): SLOW,
+    ("POST", "/api/homework"): QUICK,
+    ("PUT", "/api/homework"): QUICK,
+    ("DELETE", "/api/homework"): QUICK,
     ("POST", "/api/login/wechat"): SLOW,
     ("GET", "/api/login/wechat"): SLOW,
     ("POST", "/api/login/password/start"): SLOW,
@@ -50,6 +56,8 @@ RELAYED: dict[tuple[str, str], float] = {
     ("PUT", "/api/settings"): QUICK,
     ("POST", "/api/notify/test"): 60.0,
 }
+ASKED = ("round", "category", "semester")
+"""地址后面可以带的。"""
 HERE = (
     "/api/app/",
     "/api/auth",
@@ -73,9 +81,10 @@ def relay(server: Server, request: Request) -> Response | tuple[Response, int] |
         return jsonify(error="没有这个地址", code=""), 404
     (method, target), timeout = found
     kind = target.partition("/api/export.")[2]
-    if kind and not server.reachable:
-        return None  # 页面上显示的是这台电脑留的底，导出的也用它
-    asked = {name: request.args[name] for name in ("round", "category") if name in request.args}
+    kept = kind or (method, target) == ("GET", TIMETABLE)
+    if kept and not server.reachable:
+        return None  # 页面上显示的是这台电脑留的底，导出的和课表也用它
+    asked = {name: request.args[name] for name in ASKED if name in request.args}
     body = json.dumps(request.get_json(silent=True)).encode() if method != "GET" else b""
     if asked:
         target += f"?{urlencode(asked)}"

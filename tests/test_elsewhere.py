@@ -91,6 +91,24 @@ def test_page_works_on_the_server(client: FlaskClient, far: Far) -> None:
     ]
 
 
+def test_timetable_and_homework_relay(client: FlaskClient, far: Far, panel: Panel) -> None:
+    client.get("/api/timetable?semester=T%2F2&unknown=1")
+    client.post("/api/timetable", json={"semester": "T2"}, headers=HEADERS)
+    for method in ("POST", "PUT", "DELETE"):
+        client.open("/api/homework", method=method, json={"id": "example"}, headers=HEADERS)
+    assert far.asked == [
+        ("GET", "/api/timetable?semester=T%2F2", None),
+        ("POST", "/api/timetable", {"semester": "T2"}),
+        ("POST", "/api/homework", {"id": "example"}),
+        ("PUT", "/api/homework", {"id": "example"}),
+        ("DELETE", "/api/homework", {"id": "example"}),
+    ]
+    assert panel.server
+    panel.server.link = "lost"
+    assert "read_at" in client.get("/api/timetable").json
+    assert len(far.asked) == 5
+
+
 def test_everything_the_page_asks_for_is_known() -> None:
     """页面上新加的操作，要么转过去，要么由这台电脑自己回答，不能漏掉。"""
     asked = set()

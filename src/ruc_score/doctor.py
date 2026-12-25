@@ -13,10 +13,10 @@ from dataclasses import dataclass, replace
 from typing import Literal
 
 from ruc_score import __version__
-from ruc_score.client import CourseCenter, RucClient
+from ruc_score.client import CourseCenter, RucClient, Timetables
 from ruc_score.client.jw import PATHS
 from ruc_score.config import Config
-from ruc_score.errors import Elsewhere, EnrollError, RucScoreError
+from ruc_score.errors import Elsewhere, EnrollError, NotOpen, RucScoreError
 from ruc_score.monitor import Monitor
 from ruc_score.notify import Notifier
 
@@ -71,16 +71,17 @@ def _account(config: Config, monitor: Monitor | None) -> list[tuple[str, Outcome
         return monitor or Monitor(replace(config, notify=[]))
 
     session = _attempt(lambda config: _session(lender(config)), config)
-    courses = Outcome("登录之后才能检查", "todo")
+    courses = timetable = Outcome("登录之后才能检查", "todo")
     if session.level == "ok":
         courses = _attempt(lambda config: _selection(lender(config)), config)
-    return [("登录状态", session), ("选课", courses)]
+        timetable = _attempt(lambda config: _timetable(lender(config)), config)
+    return [("登录状态", session), ("选课", courses), ("课表", timetable)]
 
 
 def _attempt(check: Callable[[Config], str], config: Config) -> Outcome:
     try:
         return Outcome(check(config))
-    except (_Todo, Elsewhere) as exc:
+    except (_Todo, Elsewhere, NotOpen) as exc:
         return Outcome(str(exc), "todo")
     except RucScoreError as exc:
         return Outcome(str(exc), "failed")
@@ -162,3 +163,19 @@ def _read_everything(courses: CourseCenter) -> str:
         return str(exc)
     kind = "先到先得" if door.immediate else "要先报志愿"
     return f"{kind}，{len(categories)} 类课，{category.name}有 {len(listing.sections)} 个班"
+
+
+def _timetable(monitor: Monitor) -> str:
+    with monitor.borrow() as client:
+        return client.signed_in(lambda: _read_timetable(client.timetables), probe=False)
+
+
+def _read_timetable(timetables: Timetables) -> str:
+    """结果会贴到 issue 里，只说有多少，不写是什么课。"""
+    semester = next((one for one in timetables.semesters() if one.current), None)
+    if semester is None:
+        return "学校没有写现在是哪个学期"
+    table = timetables.read(semester)
+    weeks = len({day.week for day in table.days})
+    calendar = f"校历有 {weeks} 周" if weeks else "没有读到校历"
+    return f"{semester.name}，{len(table.lessons)} 条上课安排，{calendar}"

@@ -52,6 +52,21 @@ class FakeRuc:
     programs: list[dict[str, str]] = field(
         default_factory=lambda: [{"id": "1", "name": "主修"}, {"id": "2", "name": "辅修"}]
     )
+    semesters: list[dict[str, Any]] = field(
+        default_factory=lambda: [{"id": "T1", "name": "2026秋", "sfdqxqcode": "1"}]
+    )
+    modes: list[dict[str, Any]] = field(
+        default_factory=lambda: [
+            {
+                "id": "M1",
+                "jczy013id": "T1",
+                "sfxscxdycode": "1",
+                "pkgl00201List": [{"zyxjs": "1,2", "idjkssj": 800, "idjjssj": 930}],
+            }
+        ]
+    )
+    lessons: list[dict[str, Any]] = field(default_factory=list)
+    calendar: list[dict[str, Any]] = field(default_factory=list)
     can_view: bool = True
     token_ttl: float = 1800
     page_encrypts: bool = False
@@ -302,7 +317,14 @@ class FakeRuc:
                         "dqszj": "2024",
                     }
                 },
-                "findPublicDic": lambda: {"JwPublicFalb": self.programs},
+                "findPublicDic": lambda: (
+                    {"JwPublicXnxq": self.semesters}
+                    if "JwPublicXnxq" in body
+                    else {"JwPublicFalb": self.programs}
+                ),
+                "searchPkgl002List": lambda: self.modes,
+                "searchOneXskbList": lambda: self.lessons,
+                "findWeekCalendarList": lambda: {"jxzllist": self.calendar},
                 "getStudentFxxwOrZy": lambda: [{"id": "FX01", "name1": "经济学"}],
                 "getStudentJczy013": lambda: [{"id": "T1", "name": "2025秋"}],
                 "professionalRankingQuery": lambda: self.ranking,

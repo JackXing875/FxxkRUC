@@ -5,6 +5,7 @@ from ruc_score.client.courses import CourseCenter
 from ruc_score.client.http import Http
 from ruc_score.client.jw import JwClient
 from ruc_score.client.ruc import RucClient, Session
+from ruc_score.client.timetable import Timetables
 
 __all__ = [
     "CasClient",
@@ -14,5 +15,6 @@ __all__ = [
     "LoginPage",
     "RucClient",
     "Session",
+    "Timetables",
     "WeChatLogin",
 ]

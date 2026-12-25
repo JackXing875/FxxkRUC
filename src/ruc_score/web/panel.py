@@ -1,6 +1,6 @@
-"""面板的后台：查分和选课的线程，以及进行中的登录。
+"""面板的后台：查分、选课和提醒作业的线程，以及进行中的登录。
 
-查分和选课可以放到服务器上运行，见 ``remote/server.py``。那时这里的线程都停着，
+它们可以放到服务器上运行，见 ``remote/server.py``。那时这里的线程都停着，
 页面上的内容和操作经它转给那边。
 """
 
@@ -29,8 +29,10 @@ from ruc_score.login import PendingPassword, PendingWeChat
 from ruc_score.monitor import Monitor, Result, Status
 from ruc_score.notify import Notifier
 from ruc_score.picker import DAYTIME, Picker
+from ruc_score.reminder import Reminder
 from ruc_score.remote.outbox import Outbox
 from ruc_score.remote.place import Place
+from ruc_score.schedule import Schedule
 from ruc_score.traffic import Meter
 from ruc_score.web import view
 
@@ -74,6 +76,8 @@ class Panel:
         self.monitor = monitor
         # 演示在夜里也要看得到选上的过程
         self.picker = Picker(monitor, (0, 24 * 60) if demo else DAYTIME)
+        self.reminder = Reminder(monitor)
+        self.schedule = Schedule(monitor)
         self.token = token
         self.demo = demo
         self.shell = shell
@@ -116,6 +120,7 @@ class Panel:
         self._threads = [
             Thread(target=self.monitor.watch, args=(self.changed,), name="monitor", daemon=True),
             Thread(target=self.picker.run, name="picker", daemon=True),
+            Thread(target=self.reminder.run, name="reminder", daemon=True),
         ]
         for thread in self._threads:
             thread.start()
@@ -130,8 +135,8 @@ class Panel:
 
     def _stop_threads(self, timeout: float) -> bool:
         """返回是不是都停下来了。"""
-        self.monitor.stop()
-        self.picker.stop()
+        for job in (self.monitor, self.picker, self.reminder):
+            job.stop()
         deadline = time.monotonic() + timeout
         for thread in self._threads:
             thread.join(timeout=max(deadline - time.monotonic(), 0))
@@ -166,6 +171,8 @@ class Panel:
         """用保存的内容，从头开始查分和选课。"""
         self.monitor = Monitor(config or self.config, attended=True)
         self.picker = Picker(self.monitor)
+        self.reminder = Reminder(self.monitor)
+        self.schedule = Schedule(self.monitor)
         self._launch()
         self.changed()
 
@@ -173,6 +180,7 @@ class Panel:
         """换成新的设置。"""
         before = self.config.traffic
         self.monitor.reconfigure(config)
+        self.reminder.hurry()  # 刚设好通知渠道的，该提醒的现在就提醒
         if self.meter and config.traffic != before:
             self.meter.hurry()
 
@@ -186,7 +194,7 @@ class Panel:
         server, away = self.server, self.away
         found = server.latest() if server and away else None
         if found is None:
-            found = view.build(self.monitor, self.picker, away=away)
+            found = view.build(self.monitor, self.picker, self.reminder, away=away)
         setup = server.setup if server else None
         return {
             **found,
@@ -294,6 +302,7 @@ class Panel:
         self.monitor.uninvite()
         self.monitor.check_soon()
         self.picker.hurry()
+        self.reminder.hurry()
         return {"done": True, "name": session.name}
 
     # ---- 放到服务器上 ----
