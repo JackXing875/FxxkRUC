@@ -16,7 +16,7 @@ forget_keys() {
   file=$(readlink -f "$keys")
   new=$(mktemp "$file.XXXXXX")
   code=0
-  grep -v "$@" "$file" >"$new" || code=$?
+  grep -a -v "$@" "$file" >"$new" || code=$? # -a：里面有空字节也当文字看，不然会全丢掉
   if [ "$code" -gt 1 ]; then # 1 是一行也没有剩，也算成功
     rm -f "$new"
     exit 1
@@ -58,6 +58,13 @@ fi
 if [ -e "$base/linger" ] || [ "$(id -un)" = ruc-score ]; then
   timeout 5 loginctl disable-linger >&2 || true # 管权限的服务坏了的话，会等很久
 fi
-rm -rf "$base"
+# 装到一半不装了的话，那边可能还没有停下来。一边装一边删，会剩下半份
+if [ -e "$base/installing" ] && command -v flock >/dev/null; then
+  flock -w 40 "$base/installing" true || {
+    echo "安装还没有停下来" >&2
+    exit 1
+  }
+fi
+rm -rf "$base/data/computers" "$base" # 先删记号：要是断在中间，下次不会以为还有别的电脑连着
 # 最后才删钥匙：前面要是断了，下次还能进来接着删
 forget_keys -e "^restrict .* RUC-Score-[0-9]*\$"

@@ -242,10 +242,36 @@ def test_removing_says_what_is_left() -> None:
 
 MINE = "restrict ssh-ed25519 AAAAmine RUC-Score-20261225"
 THEIRS = "restrict ssh-ed25519 AAAAtheirs RUC-Score-20261224"
-OWN = [b"ssh-rsa AAAAown me@laptop", "ssh-rsa AAAAold 我的旧电脑".encode("gbk")]
+OWN = [b"ssh-rsa AAAAown me@laptop", "ssh-rsa AAAAold 我的旧电脑".encode("gbk"), b"\0\0\0"]
+"""本人自己的钥匙，怎么样都不能少。断过电的话，文件里可能有一段空的。"""
+
+ON_LINUX = pytest.mark.skipif(sys.platform == "win32", reason="要在 Linux 上运行脚本")
 
 
-@pytest.mark.skipif(sys.platform == "win32", reason="要在 Linux 上运行脚本")
+def run_remove(home: Path, *order: str) -> subprocess.CompletedProcess[bytes]:
+    """真的运行 remove.sh，不过是在一个临时的目录里。"""
+    script = (ROOT / "src/ruc_score/remote/sh/remove.sh").read_text(encoding="utf-8")
+    find_home = 'HOME=$(getent passwd "$(id -u)" | cut -d : -f 6)\n'
+    assert script.count("HOME=") == script.count(find_home) == 1, "不能动到真的家目录"
+    for name, text in {
+        "systemctl": '#!/bin/sh\n[ "$2" != is-active ]\n',
+        "loginctl": "#!/bin/sh\n",
+    }.items():
+        path = home / "bin" / name
+        path.parent.mkdir(exist_ok=True)
+        path.write_text(text, encoding="utf-8")
+        path.chmod(0o755)
+    env = {"HOME": str(home), "PATH": f"{home}/bin:/usr/bin:/bin", "LANG": "C.UTF-8"}
+    return subprocess.run(
+        ["sh", "-s", "--", *order],
+        input=script.replace(find_home, "").encode(),
+        env=env,
+        cwd=home,
+        capture_output=True,
+    )
+
+
+@ON_LINUX
 @pytest.mark.parametrize(
     ("move", "taken", "everyone", "said", "left"),
     [
@@ -261,10 +287,6 @@ OWN = [b"ssh-rsa AAAAown me@laptop", "ssh-rsa AAAAold 我的旧电脑".encode("g
 def test_what_is_removed(
     move: str, taken: str, everyone: str, said: str, left: list[str], tmp_path: Path
 ) -> None:
-    """真的运行 remove.sh，不过是在一个临时的目录里。本人自己的钥匙，怎么样都不能少。"""
-    script = (ROOT / "src/ruc_score/remote/sh/remove.sh").read_text(encoding="utf-8")
-    find_home = 'HOME=$(getent passwd "$(id -u)" | cut -d : -f 6)\n'
-    assert script.count("HOME=") == script.count(find_home) == 1, "不能动到真的家目录"
     data, keys = tmp_path / ".local/share/ruc-score/data", tmp_path / ".ssh/authorized_keys"
     for name, text in {
         ".local/share/ruc-score/data/move-id": move,
@@ -272,24 +294,13 @@ def test_what_is_removed(
         ".local/share/ruc-score/data/computers/SHA256:mine_1": "",
         ".local/share/ruc-score/data/computers/SHA256:theirs": "",
         ".config/systemd/user/ruc-score.service": "",
-        "bin/systemctl": '#!/bin/sh\n[ "$2" != is-active ]\n',
-        "bin/loginctl": "#!/bin/sh\n",
     }.items():
         path = tmp_path / name
         path.parent.mkdir(parents=True, exist_ok=True)
         path.write_text(text, encoding="utf-8")
-        path.chmod(0o755)
     keys.parent.mkdir()
-    keys.write_bytes(b"\n".join([OWN[0], MINE.encode(), OWN[1], THEIRS.encode(), b""]))
-    env = {"HOME": str(tmp_path), "PATH": f"{tmp_path}/bin:/usr/bin:/bin", "LANG": "C.UTF-8"}
-    order = ("move-1", MINE.removeprefix("restrict "), "SHA256:mine/1", everyone)
-    done = subprocess.run(
-        ["sh", "-s", "--", *order],
-        input=script.replace(find_home, "").encode(),
-        env=env,
-        cwd=tmp_path,
-        capture_output=True,
-    )
+    keys.write_bytes(b"\n".join([OWN[0], MINE.encode(), *OWN[1:], THEIRS.encode(), b""]))
+    done = run_remove(tmp_path, "move-1", MINE.removeprefix("restrict "), "SHA256:mine/1", everyone)
     assert (done.returncode, done.stdout.decode().strip()) == (0, said), done.stderr.decode()
     found = keys.read_bytes().splitlines()
     assert [line for line in found if b"RUC-Score" not in line] == OWN
@@ -297,6 +308,21 @@ def test_what_is_removed(
     assert data.exists() == (left != [])
     if said == "shared":
         assert [path.name for path in (data / "computers").iterdir()] == ["SHA256:theirs"]
+
+
+@ON_LINUX
+def test_removing_waits_for_the_installation_to_stop(tmp_path: Path) -> None:
+    """装到一半不装了，那边可能还在装。一边装一边删会剩下半份，下次还以为已经装好了。"""
+    base = tmp_path / ".local/share/ruc-score"
+    base.mkdir(parents=True)
+    rest = f"echo; sleep 1; mkdir -p {base}/2.3.0; touch {base}/2.3.0/ready"
+    installing = ["flock", str(base / "installing"), "sh", "-c", rest]
+    with subprocess.Popen(installing, stdout=subprocess.PIPE) as other:
+        assert other.stdout
+        other.stdout.readline()
+        done = run_remove(tmp_path, "move-1", "ssh-ed25519 AAAAmine", "SHA256:mine/1", "")
+    assert done.returncode == 0, done.stderr.decode()
+    assert not base.exists()
 
 
 # ---- 装上去的内容 ----

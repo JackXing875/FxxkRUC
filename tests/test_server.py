@@ -9,6 +9,7 @@ import contextlib
 import json
 import time
 from collections.abc import Callable, Iterator
+from dataclasses import replace
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
@@ -461,6 +462,62 @@ def test_deleted_while_moving_back(there: There, computer: Computer) -> None:
     assert on_disk(computer) == "here"
 
 
+def busy() -> None:
+    raise StateError("状态文件一直被另一个 RUC-Score 占用")
+
+
+def test_list_that_cannot_be_paused(
+    there: There, computer: Computer, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """清单一时写不了：不能弄成两边都不运行，也不能照着可能过时的清单接着选。"""
+    server = moved(computer)
+    there.trouble["/api/state"] = CUT
+    step(server)
+    with monkeypatch.context() as patch:
+        patch.setattr(server, "_pause_picks", busy)
+        with pytest.raises(StateError):
+            server.give_up()
+    assert (on_disk(computer), computer.running) == ("there", False)
+    server.give_up()  # 没有改成，所以可以再点一次
+    assert (on_disk(computer), computer.running) == ("left", True)
+
+
+def test_deleted_there_and_the_list_cannot_be_paused(
+    there: There, computer: Computer, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    server = moved(computer)
+    there.installed = there.running = False
+    server.bring_back()
+    with monkeypatch.context() as patch:
+        patch.setattr(server, "_pause_picks", busy)
+        assert step(server)
+    assert (on_disk(computer), server.link) == ("leaving", "gone")
+    step(server)
+    assert computer.running
+
+
+def test_background_work_goes_on(
+    there: There, computer: Computer, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """连怎么回事都记不下来（例如硬盘满了），也只是过一阵再来。"""
+    server = moved(computer)
+    turns = []
+
+    def turn(*_: Any) -> float:
+        turns.append(server.doing)
+        server.doing = "正在连接服务器"
+        if len(turns) == 1:
+            raise OSError("No space left on device")
+        server.stop()
+        return 0
+
+    monkeypatch.setattr(server, "_turn", turn)
+    monkeypatch.setattr(controller, "nap", lambda *_: None)
+    assert server._link
+    server._run(server._link)
+    assert turns == ["", ""]
+
+
 @pytest.mark.parametrize("restart", [False, True])
 def test_already_deleted_and_the_key_too(restart: bool, there: There, computer: Computer) -> None:
     server = moved(computer)
@@ -724,6 +781,7 @@ def test_program_there_will_not_start(
         assert step(server) <= 120, "要接着试"
         assert (server.link, server.problem) == ("down", "服务器上的程序没能启动：内存不够")
         assert not server.running
+        assert not server.view()["behind"]
     ((title, text),) = balloons
     assert title == server.plight == "服务器上没有在运行"
     assert "内存不够" in text
@@ -733,6 +791,42 @@ def test_program_there_will_not_start(
     session = computer.config.store().load().session
     assert session and session.token == "jwt"
     assert carry.pick_store(computer.config).load().on
+
+
+def test_newer_program_there_will_not_start(
+    there: There, computer: Computer, balloons: list[tuple[str, str]]
+) -> None:
+    """要先更新这台电脑上的才搬得回来，不能只说「可以先搬回来」。"""
+    server = moved(computer)
+    there.version, there.build, there.running = "99.0.0", "99.0.0-abc", False
+    server.link = "connecting"
+    there.trouble["start"] = deploy.Refused("服务器上的程序没能启动：内存不够")
+    step(server)
+    view = server.view()
+    assert (view["link"], view["behind"]) == ("down", True)
+    assert "内存不够。服务器上的已经是新版本 99.0.0，请把这台电脑上的" in view["problem"]
+    assert view["problem"] in balloons[0][1]
+    server.give_up()
+    assert computer.running
+    step(server)
+    assert not there.installed
+
+
+def test_reminds_again_next_time(
+    there: There, computer: Computer, balloons: list[tuple[str, str]]
+) -> None:
+    """两边的版本不一样，那边照常运行：这时也算好了，下次再出事要重新提醒。"""
+    server = moved(computer)
+    there.version, there.build = "99.0.0", "99.0.0-abc"
+    server.link, server.confirmed_at = "connecting", 0.0
+    for times in (1, 2):
+        there.running = False
+        there.trouble["start"] = deploy.Refused("内存不够")
+        step(server)
+        assert (server.link, len(balloons)) == ("down", times)
+        step(server)
+        assert (server.link, server._lost_at) == ("newer", 0.0)
+        assert server.confirmed_at
 
 
 def test_missing_copy_is_not_a_lost_server(there: There, computer: Computer) -> None:
@@ -827,6 +921,23 @@ def test_moved_away_and_then_locked_out(there: There, computer: Computer) -> Non
     there.trouble["connect"] = there.trouble["status"] = NO_KEY
     assert step(server) >= 600
     assert (server.link, server.problem) == ("taken", "另一台电脑把它搬走了")
+
+
+def test_replacing_did_not_work(
+    there: There, computer: Computer, balloons: list[tuple[str, str]]
+) -> None:
+    """要换掉从另一台电脑搬来的那一份，没有成功：它还在运行，得说出来。"""
+    there.installed = there.running = True
+    there.move = "old"
+    there.trouble["begin"] = deploy.Refused("服务器的硬盘满了")
+    server = Server(computer)
+    server.move(replace(record(), over="old"))
+    step(server)
+    assert there.running
+    assert computer.running
+    problem = server.view()["problem"]
+    assert problem.startswith("没有搬成。服务器的硬盘满了。服务器上现在运行的，是从另一台电脑")
+    assert problem in balloons[0][1]
 
 
 def test_another_computer_put_its_own_there(
@@ -987,6 +1098,9 @@ def test_does_not_touch_a_newer_program(there: There, computer: Computer) -> Non
     server.bring_back()  # 数据可能看不懂，先不搬
     step(server)
     assert on_disk(computer) == "there"
+    assert server.link == "connecting", "还没有看过，不能说「上面的照常运行」"
+    step(server)
+    assert "请把这台电脑上的" in server.problem
     assert there.running
     assert not computer.running
 

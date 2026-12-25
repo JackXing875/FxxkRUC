@@ -126,6 +126,8 @@ class Server:
         self.problem = ""
         self.doing = ""
         """正在做的一步，显示在页面上。"""
+        self.behind = False
+        """服务器上的版本更新，要先更新这台电脑上的才搬得回来。"""
         self.confirmed_at = 0.0
         """最近一次确定那边在运行的时间。"""
         self.last_result: Result | None = None
@@ -188,6 +190,7 @@ class Server:
             "host": str(Address(place.host, place.port, place.user)),
             "user": place.user,
             "stopped": place.stopped,
+            "behind": self.behind,
             "problem": self.problem,
             "doing": self.doing,
             "confirmed_at": self.confirmed_at,
@@ -309,11 +312,13 @@ class Server:
 
     def bring_back(self) -> None:
         """搬回这台电脑。"""
-        self._turn_to("leaving", "there")
+        with self._clicked("there") as place:
+            self.place = place.turn("leaving", self._home)
 
     def stay(self) -> None:
         """又不想搬回来了。"""
-        self._turn_to("there", "leaving")
+        with self._clicked("leaving") as place:
+            self.place = place.turn("there", self._home)
 
     def give_up(self) -> None:
         """服务器不用了，或者连不上了，就在这台电脑上接着运行。
@@ -322,20 +327,16 @@ class Server:
         """
         if self.link == "ok":
             raise ServerError("服务器连得上，请用「搬回这台电脑」")
-        moving = self.place is not None and self.place.phase == "moving"
-        self._turn_to("left", "moving", "there", "leaving")
-        if not moving:
-            self._pause_picks()
+        with self._clicked("moving", "there", "leaving") as place:
+            if place.phase != "moving":
+                self._pause_picks()  # 先做这个：万一没有做成，就什么也还没有改
+            self.place = place.turn("left", self._home)
         self._here.resume()
 
     def remove_anyway(self) -> None:
         """这边已经接着运行了，另一台电脑还连着服务器上的，本人要把它也停掉。"""
-        with self._changing:
-            if self.place is None or self.place.phase != "left":
-                raise ServerError(CHANGED)
-            self.place = replace(self.place, everyone=True).save(self._home)
-            self.doing = CONNECTING
-        self._wake.set()
+        with self._clicked("left") as place:
+            self.place = replace(place, everyone=True).save(self._home)
 
     def forget(self) -> None:
         """那边的程序不用管了：服务器已经退掉，或者重装过了。"""
@@ -345,11 +346,13 @@ class Server:
                 self.place, self.problem = None, ""
         self._wake.set()
 
-    def _turn_to(self, phase: Phase, *before: Phase) -> None:
+    @contextlib.contextmanager
+    def _clicked(self, *expected: Phase) -> Iterator[Place]:
+        """给出现在的打算，由本人点的改掉它。已经不是页面上那时的情况了，就不改。"""
         with self._changing:
-            if self.place is None or self.place.phase not in before:
+            if self.place is None or self.place.phase not in expected:
                 raise ServerError(CHANGED)
-            self.place = self.place.turn(phase, self._home)
+            yield self.place
             self.doing = CONNECTING
         self._wake.set()
 
@@ -390,7 +393,8 @@ class Server:
         self._link = Link(place, self.config)
         self._unfit.clear()
         self.link, self.problem, self.doing = "connecting", "", ""
-        self._failures, self._lost_at, self._warned = 0, 0.0, ""
+        self._forget_troubles()
+        self.behind = False
         self._copy_at, self._latest, self._checked_at = 0.0, None, None
         self.last_result = None
         Thread(target=self._run, args=(self._link,), name="server", daemon=True).start()
@@ -401,7 +405,11 @@ class Server:
             place = self.place
             if link is not self._link or place is None:
                 break
-            wait = self._turn(link, place)
+            try:
+                wait = self._turn(link, place)
+            except Exception as exc:  # 例如硬盘满了，连出了什么事都记不下来
+                log.error("和服务器打交道时发生意外", exc_info=exc)
+                self.doing, wait = "", RETRY_SECONDS[1]
             before = time.time()
             nap(lambda until=before + wait: until, self._wake, time.time)  # type: ignore[misc]
             if time.time() - before > wait + 60:  # 电脑刚睡醒，原来的连接多半已经没用了
@@ -434,13 +442,15 @@ class Server:
             self.link, self.problem = "shared", str(exc)
             self._warn(PLIGHT["shared"], str(exc))
             return SELDOM_SECONDS
-        if isinstance(exc, _Mismatch):
+        if isinstance(exc, _Mismatch) and place.phase == "there":
             self.link, self.problem = exc.link, str(exc)
-            if place.phase == "there":
-                return SELDOM_SECONDS
+            self.confirmed_at = time.time()  # 版本不一样，不过照常在运行
+            self._forget_troubles()
+            return SELDOM_SECONDS
+        if isinstance(exc, _Mismatch):
             with self._still(place) as still:
                 if still:  # 数据可能对不上，先不搬
-                    self.place = place.turn("there", self._home)
+                    self.place, self.link = place.turn("there", self._home), "connecting"
             return 0
         return self._lost(place, str(exc) or type(exc).__name__, down=isinstance(exc, _Down))
 
@@ -483,7 +493,7 @@ class Server:
         self.doing = STARTING
         try:
             link.do("begin", build, data=data, over=place.over)
-        except deploy.Refused as exc:  # 确定那边没有在运行，这边才能接着运行
+        except deploy.Refused as exc:  # 确定搬过去的没有在运行，这边才能接着运行
             self._delete(link, place, f"没有搬成。{exc}")
             return
         with self._still(place) as still:
@@ -521,8 +531,9 @@ class Server:
         except deploy.Refused:  # 没有删成，已经说明了原因
             self._note(noted, removing=False)
             raise
-        both = not ours and place.phase == "left" and not place.stopped
-        self._end(noted, ANOTHER if both else problem)
+        if not ours and not place.stopped:
+            problem = "。".join(filter(None, [problem, ANOTHER]))
+        self._end(noted, problem)
 
     def _end(self, place: Place, problem: str = "") -> None:
         """那边没有要管的了，以后只在这台电脑上运行。"""
@@ -583,11 +594,16 @@ class Server:
     def _same_version(self, link: Link, place: Place) -> None:
         """两边的程序要一样，页面才对得上。那边旧了就更新它。"""
         there, build = link.do("status"), deploy.package()[0]
+        self.behind = _newer(there["version"])
         if there["build"] == build:
             return
-        if _newer(there["version"]):
-            self._start(link, place)  # 换不了版本，那边的也要接着运行
-            raise _Mismatch("newer", there["version"])
+        if self.behind:
+            hint = _Mismatch("newer", there["version"])
+            try:
+                self._start(link, place)  # 换不了版本，那边的也要接着运行
+            except _Down as exc:
+                raise _Down(f"{exc}。{hint}") from None
+            raise hint
         problem = self._unfit.get(there["build"]) or self._update(link, there["build"], build)
         if problem:
             self._start(link, place)
@@ -623,13 +639,17 @@ class Server:
                     _present(mark[1], str(note["text"]))
             self._latest, self.confirmed_at = found, time.time()
             self.link, self.problem = "ok", ""
-            self._failures, self._lost_at, self._warned = 0, 0.0, ""
+            self._forget_troubles()
             monitor, before = found["monitor"], self._checked_at
             self._checked_at = monitor["checked_at"]
         if monitor["status"]:
             self.last_result = Result(Status(monitor["status"]), str(monitor["problem"]))
         if before not in {None, monitor["checked_at"]}:
             self._here.changed(self.last_result)
+
+    def _forget_troubles(self) -> None:
+        """现在好好的。以后再出事，要重新算、重新提醒。"""
+        self._failures, self._lost_at, self._warned = 0, 0.0, ""
 
     def _lost(self, place: Place, problem: str, *, down: bool = False) -> float:
         self.link, self.problem = "down" if down else "lost", problem
@@ -670,7 +690,7 @@ class Server:
         if link == "refused" and before in {"gone", "taken"}:  # 早就知道是怎么回事了
             return SELDOM_SECONDS
         self.link, self.problem = link, str(reason)
-        with contextlib.suppress(ServerError):  # 本人正好点了别的
+        with contextlib.suppress(RucScoreError, OSError):  # 正好点了别的，或者一时写不了，下次再来
             if place.phase == "leaving" and link == "gone":  # 那边不可能还在运行，用留的底接着来
                 self.give_up()
                 return 0

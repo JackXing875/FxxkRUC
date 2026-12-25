@@ -174,7 +174,7 @@ export default function whereabouts(root, actions) {
 
   // ---- 在服务器上 ----
 
-  function away({ confirmed_at: confirmed, doing, host, link, phase, problem, stopped, user }) {
+  function away({ behind, confirmed_at: confirmed, doing, host, link, phase, problem, stopped, user }) {
     const say = (title, texts, ...buttons) => [
       h('h3', { tabindex: '-1' }, title), // 点的按钮没有了，焦点就放到这里
       texts.filter(Boolean).map((text) => h('p', { class: 'hint' }, clauses(text))),
@@ -184,14 +184,15 @@ export default function whereabouts(root, actions) {
     const stuck = !['connecting', 'ok'].includes(link);
     const now = (otherwise) => (doing ? `${doing}。` : otherwise); // 正在做什么；没在做的话，说说怎么了
     const again = stuck ? `${problem}。会自动再试。` : '';
-    const leave = button(SHUT_OUT.includes(link) ? '改回在这台电脑上运行' : '服务器已经不用了', abandon);
+    const leave = button(link === 'lost' ? '服务器已经不用了' : '改回在这台电脑上运行', abandon);
 
     if (phase === 'moving') return say(`正在搬到 ${host} 上`, [now(again), halfway(link)], stuck && act('再试', 'retry'), stuck && leave);
     if (phase === 'leaving') return say('正在搬回这台电脑', [now(again), halfway(link)], stuck && act('再试', 'retry'), stuck && act('不搬了', 'stay'), stuck && leave);
     if (phase === 'left' && link === 'shared') return say('在这台电脑上', [now(`${problem}。`)], button('停掉服务器上的', stopThere), act('不用管它了', 'forget'));
     if (phase === 'left') {
       const there = stopped ? '服务器上的程序已经停了，还没有删掉。' : `${host} 上的程序可能还在运行，还会照着清单选课。`;
-      const why = `${problem ? `${problem}。` : ''}会自动再试，服务器已经退掉的话就不用管它。`;
+      const moot = link === 'refused' ? '已经在另一台电脑上搬走，或者服务器已经退掉' : '服务器已经退掉';
+      const why = `${problem ? `${problem}。` : ''}会自动再试。${moot}的话，就不用管它。`;
       return say('在这台电脑上', [!(doing && stopped) && there, now(why)], act('再试', 'retry'), act('不用管它了', 'forget'));
     }
     if (link === 'ok') {
@@ -202,7 +203,10 @@ export default function whereabouts(root, actions) {
     }
     if (SHUT_OUT.includes(link)) return say(TROUBLE[link], [now(`${problem}。`), link !== 'taken' && last], act('再试', 'retry'), leave);
     if (link === 'lost') return say(TROUBLE.lost, [now(again), last], act('再试', 'retry'), leave);
-    if (link === 'down') return say(TROUBLE.down, [now(again), '现在两边都没有在查，可以先搬回来。'], act('再试', 'retry'), act('搬回这台电脑', 'back'));
+    if (link === 'down') {
+      const both = `现在两边都没有在查${behind ? '' : '，可以先搬回来'}。`;
+      return say(TROUBLE.down, [now(again), both], act('再试', 'retry'), behind ? leave : act('搬回这台电脑', 'back'));
+    }
     if (['newer', 'older'].includes(link)) {
       const meanwhile = '上面的照常运行，只是这里看不到最新的情况。';
       return say('在服务器上', [now(`${problem}。`), meanwhile], act('再试', 'retry'), link === 'older' && act('搬回这台电脑', 'back'));
@@ -214,13 +218,16 @@ export default function whereabouts(root, actions) {
   async function abandon() {
     const { host, link, phase } = state.server;
     const both = '两边会互相挤掉登录，也可能各选各的课。';
-    const care =
-      {
-        gone: '如果是在另一台电脑上搬走的，请先退出那边的 RUC-Score。',
-        taken: `那边还在运行的话，${both}请先在那台电脑上停掉。`,
-      }[link] ?? `没法确定 ${host} 上的程序停了没有。如果它还在运行，${both}请先到云控制台把服务器关机或者退掉。`;
+    const unsure = `没法确定 ${host} 上的程序停了没有。如果它还在运行，${both}请先到云控制台把服务器关机或者退掉。`;
+    const elsewhere = '如果是在另一台电脑上搬走的，请先退出那边的 RUC-Score。';
+    const care = {
+      down: ['服务器上的程序和数据会删掉。'],
+      gone: [elsewhere],
+      refused: [elsewhere, `不是的话，${unsure}`],
+      taken: [`那边还在运行的话，${both}请先在那台电脑上停掉。`],
+    }[link] ?? [unsure];
     const next = '会用这台电脑上留的一份接着运行，要重新登录一次。选课先停着，核对一下清单再点「开始」。';
-    const texts = phase === 'moving' ? [care] : [care, next]; // 还没搬完的话，登录和清单都还在这边
+    const texts = phase === 'moving' ? care : [...care, next]; // 还没搬完的话，登录和清单都还在这边
     if (await confirm('改回在这台电脑上运行？', texts, '在这台电脑上运行')) await send('give-up');
   }
 
@@ -250,7 +257,8 @@ export function announceMove(before, after) {
 
 /** 总览上的一句话：连不上的时候，不能让人以为还在好好地运行。 */
 export function lostContact(server) {
-  if (!server || ['here', 'left'].includes(server.phase) || server.link === 'ok') return null;
+  if (!server || ['here', 'left'].includes(server.phase)) return null;
+  if (server.phase === 'there' && server.link === 'ok') return null;
   const { confirmed_at: confirmed, doing, link, phase, problem } = server;
   const kept = '下面是这台电脑上留的一份，可能不是最新的。';
   const last = confirmed ? `${since('最后一次确认在运行是', confirmed)}。${kept}` : kept;
