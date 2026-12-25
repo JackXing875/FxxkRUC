@@ -15,9 +15,10 @@ from pathlib import Path
 from threading import Thread
 from typing import Protocol
 
-from ruc_score import autostart, web
+from ruc_score import __version__, autostart, web
 from ruc_score.config import Config
 from ruc_score.desktop.memo import Memo
+from ruc_score.desktop.updater import Updater
 from ruc_score.errors import ConfigError, RucScoreError
 from ruc_score.monitor import Result, Status
 from ruc_score.notify import Message, desktop
@@ -89,6 +90,7 @@ class App:
         self._asked = False
         """在图标的菜单里点过「立即检查」，有了结果要说一声。"""
         self.memo = Memo.load(config.home / "desktop.json")
+        self.updater: Updater | None = None
         self._ui = start(self)
 
     def run(self, *, hidden: bool = False, demo: bool = False) -> None:
@@ -98,9 +100,13 @@ class App:
                 self.refresh()
                 if not hidden:
                     self.show()
+                if Updater.fits() and not demo:
+                    self._keep_up_to_date()
                 web.wait(self._panel)
         finally:
             desktop.present = None
+            if self.updater:
+                self.updater.stop()
             self._ui.close()
         log.info("已退出")
 
@@ -131,9 +137,22 @@ class App:
     def browse(self) -> None:
         webbrowser.open(self._url)
 
+    def update(self) -> None:
+        if self._panel:
+            try:
+                self._panel.install_update()
+            except RucScoreError as exc:
+                self._say("现在还不能更新", str(exc))
+
     def quit(self) -> None:
         if self._panel:
             self._panel.leaving.set()
+
+    @property
+    def newer(self) -> str:
+        """下载好了、随时可以装的新版本。"""
+        found = self.updater.progress if self.updater else None
+        return found.version if found and found.phase == "ready" else ""
 
     @property
     def continues(self) -> bool:
@@ -156,6 +175,29 @@ class App:
             "RUC-Score 还在后台运行",
             "再打开或者退出，都点任务栏右边的这个图标，它可能收在「^」里。",
         )
+
+    # ---- 更新 ----
+
+    def _keep_up_to_date(self) -> None:
+        self.updater = updater = Updater(self._config.home / "update", self._offer)
+        wanted = updater.attempted()
+        if wanted == __version__:
+            self._say(f"已经更新到 {wanted}", "查分和选课接着进行。")
+        elif wanted:
+            self._say(f"没有更新到 {wanted}", f"现在还是 {__version__}，可以过一会儿再试。")
+        Thread(target=updater.run, name="updater", daemon=True).start()
+
+    def _offer(self) -> None:
+        """新版本下载好了，说一声，一个版本只说一次。"""
+        found = self.updater.progress if self.updater else None
+        if not found or found.phase != "ready":
+            return
+        if found.problem:
+            self._say(f"没有更新到 {found.version}", f"{found.problem}。")
+        elif self.memo.offered != found.version:
+            self.memo.offered = found.version
+            self.memo.save()
+            self._say(f"RUC-Score {found.version} 可以更新了", "点这里打开窗口，再点「更新」。")
 
     # ---- 说些什么 ----
 

@@ -154,12 +154,13 @@ class Ui:
 
     def _menu(self) -> Any:
         app = self._app
-        startup, leave = MenuItem("开机自动启动"), MenuItem("退出")
+        newer, startup, leave = MenuItem("更新"), MenuItem("开机自动启动"), MenuItem("退出")
         entries = [
             (MenuItem(f"打开 {NAME}"), app.show),
             (MenuItem("立即检查"), app.check),
             (MenuItem("在浏览器中打开"), app.browse),
             (MenuItem("-"), None),
+            (newer, app.update),
             (startup, lambda: app.start_with_windows(not startup.Checked)),
             (MenuItem("-"), None),
             (leave, app.quit),
@@ -172,6 +173,8 @@ class Ui:
         entries[0][0].DefaultItem = True
 
         def opening(*_: Any) -> None:
+            newer.Visible = bool(app.newer)
+            newer.Text = f"更新到 {app.newer}"
             startup.Checked = app.starts_with_windows()
             leave.Text = "退出，服务器上照常运行" if app.continues else "退出"
 

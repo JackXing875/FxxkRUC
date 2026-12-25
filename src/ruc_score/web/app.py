@@ -278,6 +278,11 @@ def create_app(panel: Panel) -> Flask:
     def newer_version() -> Response:
         return jsonify(panel.newer_version())
 
+    @app.post("/api/app/update")
+    def install_update() -> Response:
+        panel.install_update()
+        return jsonify(ok=True)
+
     @app.post("/api/doctor")
     def diagnose() -> Response:
         return jsonify(panel.diagnose())

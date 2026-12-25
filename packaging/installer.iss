@@ -58,10 +58,6 @@ Name: zh; MessagesFile: "compiler:Default.isl,chinese.isl"
 Name: desktopicon; Description: "在桌面上放一个图标"; Check: not Upgrading
 Name: autostart; Description: "开机后自动在后台查分"; Check: not Upgrading
 
-[InstallDelete]
-; 旧版本留下的组件，新版本不一定还用
-Type: filesandordirs; Name: "{app}\_internal"; Check: Upgrading
-
 [Files]
 Source: "..\build\app\{#Name}\*"; DestDir: "{app}"; Flags: ignoreversion recursesubdirs
 Source: "..\build\LICENSES.txt"; DestDir: "{app}"; Flags: ignoreversion
@@ -78,7 +74,16 @@ Root: HKCU; Subkey: "{#ApprovedKey}"; ValueType: none; ValueName: "{#Name}"; Fla
 [Run]
 Filename: "{app}\{#Name}.exe"; Description: "打开 {#Name}"; Flags: postinstall nowait skipifsilent
 
+[UninstallDelete]
+; 更新到一半断了电，会留下来
+Type: files; Name: "{app}\{#Name}.exe.old"
+Type: filesandordirs; Name: "{app}\_internal.old"
+
 [Code]
+var
+  Home: String;         { 要更新的程序在哪个文件夹，结尾带斜杠。第一次安装就是空的 }
+  Kept, Done: Boolean;  { 旧版本挪到一边了；新版本装好了 }
+
 function Upgrading: Boolean;
 begin
   Result := FileExists(ExpandConstant('{app}\{#Name}.exe'));
@@ -115,10 +120,64 @@ begin
   end;
 end;
 
+{ 给文件夹改名。里面有文件正在用就改不了，例如杀毒软件在扫描，等一会儿再试 }
+function Moved(Source, Target: String): Boolean;
+var
+  Tries: Integer;
+begin
+  Result := not DirExists(Source);
+  while not Result and (Tries < 25) do
+  begin
+    DelTree(Target, True, True, True);
+    Result := RenameFile(Source, Target);
+    if not Result then
+      Sleep(200);
+    Tries := Tries + 1;
+  end;
+end;
+
+{ 旧版本先挪到一边，装好了再删，中途出了问题还能放回去 }
+function KeepOld: Boolean;
+begin
+  Result := CopyFile(Home + '{#Name}.exe', Home + '{#Name}.exe.old', False)
+    and Moved(Home + '_internal', Home + '_internal.old');
+  Kept := Result;
+end;
+
 function PrepareToInstall(var NeedsRestart: Boolean): String;
 begin
+  if not Upgrading then
+    Exit;
+  Home := ExpandConstant('{app}\');
   if not Stopped then
-    Result := '{#Name} 还在运行。请在任务栏右边的图标上点右键，选「退出」，然后重新运行安装程序。';
+    Result := '{#Name} 还在运行。请在任务栏右边的图标上点右键，选「退出」，然后重新运行安装程序。'
+  else if not KeepOld then
+    Result := '{#Name} 的文件正在被别的程序占用。请过一会儿再试，或者重新启动电脑以后再安装。';
+end;
+
+procedure CurStepChanged(CurStep: TSetupStep);
+begin
+  if (CurStep = ssPostInstall) and Kept then
+  begin
+    Done := True;
+    DelTree(Home + '_internal.old', True, True, True);
+  end;
+end;
+
+procedure DeinitializeSetup;
+var
+  Code: Integer;
+begin
+  if Kept and not Done then
+  begin
+    Moved(Home + '_internal.old', Home + '_internal');
+    CopyFile(Home + '{#Name}.exe.old', Home + '{#Name}.exe', False);
+  end;
+  if Home <> '' then
+    DeleteFile(Home + '{#Name}.exe.old');
+  { 在程序里点的「更新」。不管装没装上，都要重新打开，不能就这么停了 }
+  if (Home <> '') and (ExpandConstant('{param:update|no}') = 'yes') then
+    Exec(Home + '{#Name}.exe', '', '', SW_SHOWNORMAL, ewNoWait, Code);
 end;
 
 { 第一次安装在「选项」这一页就能点安装；升级时没有别的页，才需要「准备安装」 }

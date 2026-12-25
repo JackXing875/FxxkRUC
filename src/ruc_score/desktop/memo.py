@@ -40,6 +40,8 @@ class Memo:
     """窗口先涂成这个颜色，等页面画出来，免得闪一下。"""
     noticed: bool = False
     """已经说过一次「关掉窗口后还在后台运行」。"""
+    offered: str = ""
+    """已经说过一次可以更新到哪个版本。"""
 
     @classmethod
     def load(cls, path: Path) -> Memo:

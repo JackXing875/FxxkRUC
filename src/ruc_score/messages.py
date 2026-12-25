@@ -52,14 +52,15 @@ def monitoring_started(snapshot: Snapshot) -> Compose:
     return compose
 
 
-def login_needed(link: str, image: bytes, minutes: float) -> Compose:
+def login_needed(link: str, image: bytes, limit: str, refused: str = "") -> Compose:
+    """``limit`` 说明多久之内有效；``refused`` 是刚才那次没能登录的原因。"""
     lines = [
-        "教务系统的登录已过期，暂时无法查分。",
-        f"请在 {minutes:g} 分钟内，在微信里打开下面的链接并确认登录。",
+        refused or "教务系统的登录已过期，暂时不能查分和选课。",
+        f"在微信里打开下面的链接，点「登录」就能接着用。{limit}",
         link,
         "如果不是在微信里看到这条消息，把链接发给「文件传输助手」再点开。",
     ]
-    markdown = "\n\n".join([lines[0], lines[1], f"[点此确认登录]({link})", lines[3]])
+    markdown = "\n\n".join([lines[0], lines[1], f"[点这里登录]({link})", lines[3]])
     return lambda _: _message(
         "需要重新登录教务系统",
         lines,
@@ -85,7 +86,7 @@ def login_expiring(until: float, how: str) -> Compose:
 def login_expired_hint(how: str) -> Compose:
     return lambda _: _message(
         "需要重新登录教务系统",
-        ["教务系统的登录已过期，暂时无法查分。", how],
+        ["教务系统的登录已过期，暂时不能查分和选课。", how],
         urgent=True,
     )
 

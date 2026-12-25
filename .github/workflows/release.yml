@@ -36,6 +36,8 @@ jobs:
         with:
           name: windows
           path: dist/
+      - name: 写下安装程序的校验值，桌面版自己更新时要核对
+        run: cd dist && sha256sum RUC-Score-Setup.exe >RUC-Score-Setup.exe.sha256
       - uses: actions/attest@v4
         with:
           subject-path: dist/*

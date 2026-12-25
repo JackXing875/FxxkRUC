@@ -47,8 +47,14 @@ def test_locked_versions_fit() -> None:
 def test_download_links_match_the_installer() -> None:
     installer = read("packaging/installer.iss")
     assert "OutputBaseFilename={#Name}-Setup\n" in installer
-    link = f"{update.RELEASES}/download/{autostart.NAME}-Setup.exe"
-    assert read("README.md").count(link) == 2
+    assert f"{autostart.NAME}-Setup.exe" == update.SETUP
+    assert read("README.md").count(f"{update.RELEASES}/download/{update.SETUP}") == 2
+
+
+def test_program_can_update_itself() -> None:
+    """程序认得发布页上的校验值，安装程序认得是从程序里点的「更新」。"""
+    assert f"sha256sum {update.SETUP} >{update.CHECKSUM}\n" in read(".github/workflows/release.yml")
+    assert "{param:update|no}" in read("packaging/installer.iss")
 
 
 @pytest.mark.skipif(BASH is None, reason="需要 git 和 bash")

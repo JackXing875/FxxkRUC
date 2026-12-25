@@ -72,9 +72,9 @@ class MonitorConfig:
 @dataclass
 class LoginConfig:
     wait_minutes: float = 10.0
-    """推送登录链接后等待确认多久。"""
+    """推送登录链接后等多久。只用于查一次就结束的，例如 GitHub Actions。"""
     cooldown_hours: float = 6.0
-    """两次推送登录链接至少间隔多久。"""
+    """登录链接过多久还没点，就再发一次。"""
 
 
 @dataclass

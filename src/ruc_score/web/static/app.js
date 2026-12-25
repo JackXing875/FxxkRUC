@@ -1,9 +1,9 @@
-import { api, h, slot, tell, toast, when } from './dom.js';
+import { api, busy, confirm, h, slot, tell, toast, when } from './dom.js';
 import { openLogin } from './login.js';
 import overview, { announcement, unseen } from './views/overview.js';
 import picks from './views/picks.js';
 import { announceMove } from './views/server.js';
-import settings from './views/settings.js';
+import settings, { unsaved } from './views/settings.js';
 import simulator from './views/simulator.js';
 import transcript from './views/transcript.js';
 
@@ -15,6 +15,7 @@ const icon = document.getElementById('icon');
 const offline = document.getElementById('offline');
 const spoken = document.getElementById('spoken');
 const unread = document.getElementById('unread');
+const upgrade = document.getElementById('update');
 const version = document.getElementById('version');
 
 let state;
@@ -47,7 +48,19 @@ const actions = {
     await api('login/saved', { method: 'DELETE' });
     await refresh();
   },
+  async update() {
+    const { version: newer } = state.update;
+    const texts = [
+      'RUC-Score 会关掉十几秒，装好以后自动打开。成绩、登录、设置和选课清单都会保留。',
+      unsaved() && '设置里有改动没有保存，更新以后就没有了。',
+      [h('a', { href: `https://github.com/JackXing875/FxxkRUC/releases/tag/v${newer}`, target: '_blank', rel: 'noreferrer' }, '看看更新了什么')],
+    ];
+    if (!(await confirm(`更新到 ${newer}`, texts.filter(Boolean), '更新'))) return;
+    await api('app/update', { method: 'POST' });
+    await refresh();
+  },
 };
+upgrade.addEventListener('click', busy(actions.update));
 
 // ---- 数据 ----
 
@@ -60,11 +73,13 @@ async function refresh() {
     offline.hidden = true;
   } catch (error) {
     if (error.status === 401) return askToken();
-    tell(offline, `${error.message}。${state ? `下面还是 ${when(loadedAt)} 的内容。` : ''}`);
+    const updating = state?.update?.phase === 'installing' && '正在更新，装好以后这里会自动恢复。';
+    tell(offline, updating || `${error.message}。${state ? `下面还是 ${when(loadedAt)} 的内容。` : ''}`);
     offline.hidden = false;
   }
   schedule(pace());
   if (!offline.hidden) return;
+  if (before && before.version !== state.version) location.reload(); // 程序更新过了，页面也要换成新的
   announce();
   report(before?.picks.targets ?? []);
   announceMove(before?.server, state.server);
@@ -74,8 +89,10 @@ async function refresh() {
 function pace() {
   if (document.hidden || !state) return 30000;
   const { phase = 'here', doing } = state.server ?? {};
-  if (state.monitor.activity !== 'idle' || state.setup?.running || doing || ['moving', 'leaving'].includes(phase)) return 1200;
-  return view === picks ? 3000 : 10000;
+  const { activity } = state.monitor;
+  const updating = ['downloading', 'installing'].includes(state.update?.phase);
+  if (activity === 'checking' || updating || state.setup?.running || doing || ['moving', 'leaving'].includes(phase)) return 1200;
+  return view === picks || activity === 'awaiting_login' ? 3000 : 10000;
 }
 
 function schedule(delay) {
@@ -86,7 +103,7 @@ function schedule(delay) {
 /** 手动检查结束后说一声结果；有新成绩时页面本身就会变，登录过期时总览上也写着，不必再弹提示。 */
 function announce() {
   const { activity, checked_at: checkedAt, status, problem } = state.monitor;
-  if (checkedBefore === undefined || activity !== 'idle' || checkedAt === checkedBefore) return;
+  if (checkedBefore === undefined || activity === 'checking' || checkedAt === checkedBefore) return;
   checkedBefore = undefined;
   if (status === 'unchanged') toast(unseen(state.history).length ? '没有别的新成绩' : '没有新成绩');
   else if (problem && !(status === 'login_required' && view === overview)) toast(problem, status === 'busy' ? '' : 'bad');
@@ -115,6 +132,8 @@ function draw() {
   if (icon.getAttribute('href') !== face) icon.setAttribute('href', face);
   tell(spoken, announcement(state));
   tell(version, state.version);
+  upgrade.hidden = state.update?.phase !== 'ready';
+  tell(upgrade, `更新到 ${state.update?.version}`);
   account(state.account, accountChip);
   corner.hidden = !state.account && view === overview; // 总览的标题下面已经有登录按钮
   update(state);

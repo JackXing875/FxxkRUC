@@ -22,7 +22,13 @@ import requests
 
 from ruc_score.client.crypto import RSA_MODULUS, rsa_encrypt
 from ruc_score.client.http import Http
-from ruc_score.errors import LoginFailed, LoginRequired, NetworkError
+from ruc_score.errors import (
+    AccountLimited,
+    LinkExpired,
+    LoginFailed,
+    LoginRequired,
+    NetworkError,
+)
 
 CAS_URL = "https://cas.ruc.edu.cn/cas"
 JW_URL = "https://jw.ruc.edu.cn"
@@ -141,7 +147,10 @@ class CasClient:
         return login
 
     def refresh_wechat(self, login: WeChatLogin) -> None:
-        """重新请求同一个二维码，顺便延长它在服务端的有效期；登录页自己也是这么做的。"""
+        """重新请求同一个二维码，让它在服务端再有效几分钟；登录页自己也是这么做的。
+
+        只要一直续着，链接就一直能用。过了期才来续，也能救回来。
+        """
         response = self.http.get(
             f"{self.cas_url}/generateQRCode",
             params={"loginLT": login.login_lt},
@@ -158,17 +167,18 @@ class CasClient:
         已经确认、但之后的跳转出错时，再调用一次会接着往下走，不用本人重新确认。
         """
         if not login.confirmed:
-            if time.monotonic() - login.refreshed_at > login.ttl - 5:
+            if time.monotonic() - login.refreshed_at > login.ttl * 2 / 3:
                 self.refresh_wechat(login)
-            response = self.http.post(
-                f"{self.cas_url}/analogLogin",
-                headers={"Referer": login.page_url, "X-Requested-With": "XMLHttpRequest"},
-            )
-            status = response.text.strip()
+            status = self._ask_wechat(login)
+            if status == "expired":  # 断网或者睡眠过，没来得及续
+                self.refresh_wechat(login)
+                status = self._ask_wechat(login)
             if status == "userlimit":
-                raise LoginFailed(
+                raise AccountLimited(
                     "该微信对应多个账号或账号受限，请改用 `ruc-score login --password`"
                 )
+            if status in {"expired", "lost"}:
+                raise LinkExpired("这个二维码已经失效，请重新获取")
             if status not in {"success", "refresh"}:
                 return ""
             login.confirmed = status == "success"
@@ -179,6 +189,14 @@ class CasClient:
                 return ""
             raise LoginFailed(page.error or "微信已确认，但统一身份认证没有放行，请重试")
         return token
+
+    def _ask_wechat(self, login: WeChatLogin) -> str:
+        response = self.http.post(
+            f"{self.cas_url}/analogLogin",
+            headers={"Referer": login.page_url, "X-Requested-With": "XMLHttpRequest"},
+        )
+        # 隔得太久，学校已经不记得这个登录页了，续也没有用
+        return "lost" if response.status_code == 401 else response.text.strip()
 
     # ---- 密码 ----
 

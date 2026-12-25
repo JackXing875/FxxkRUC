@@ -1,4 +1,4 @@
-"""把打好的安装程序走一遍：安装、开机自启、升级、卸载。只用标准库::
+"""把打好的安装程序走一遍：安装、开机自启、升级、在程序里更新、卸载。在打包的环境里运行::
 
     python packaging/smoke.py
 
@@ -8,8 +8,11 @@
 
 from __future__ import annotations
 
+import contextlib
+import hashlib
 import json
 import os
+import ssl
 import subprocess
 import sys
 import tempfile
@@ -17,9 +20,17 @@ import time
 import urllib.error
 import urllib.request
 import winreg
-from collections.abc import Callable
+from collections.abc import Callable, Iterator
+from datetime import datetime, timedelta, timezone
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
+from threading import Thread
 from typing import Any
+
+from cryptography import x509
+from cryptography.hazmat.primitives import hashes, serialization
+from cryptography.hazmat.primitives.asymmetric import ec
+from cryptography.x509.oid import NameOID
 
 SETUP = Path(__file__).resolve().parent.parent / "dist/RUC-Score-Setup.exe"
 RUN_KEY = r"Software\Microsoft\Windows\CurrentVersion\Run"
@@ -78,6 +89,20 @@ def walk(profile: Path, program: Path) -> None:
     print("  ", window(data))
     check(ask(second["url"], "GET", "/api/state")["version"] == state["version"], "版本变了")
 
+    with github(profile):
+        step("在程序里更新")
+        run(program / "RUC-Score.exe", "web", "--stop")
+        check(update(start(at_startup, data), data), "更新以后没有重新打开")
+        tidy(program)
+
+        step("更新到一半出了问题")
+        blocked = program / "LICENSES.txt"
+        blocked.unlink()
+        blocked.mkdir()  # 换成同名的文件夹，安装程序写到这里就会失败
+        check(not update(json.loads((data / "panel.json").read_text("utf-8")), data), "本该失败")
+        tidy(program)
+        blocked.rmdir()
+
     step("正在运行时卸载")
     run(program / "unins000.exe", *QUIET)
     wait(lambda: not program.exists(), "程序的文件夹还在")
@@ -96,6 +121,120 @@ def start(command: str, data: Path) -> dict[str, Any]:
     panel: dict[str, Any] = wait(lambda: json.loads((data / "panel.json").read_text("utf-8")))
     print(f"  {time.monotonic() - began:.1f} 秒后可以用了")
     return panel
+
+
+def update(panel: dict[str, Any], data: Path) -> bool:
+    """在正在运行的程序里点「更新」，等它重新打开。返回有没有装上。"""
+    url = panel["url"]
+    print("  找到新版本", ask(url, "POST", "/api/update")["version"])
+
+    def ready() -> bool:
+        return bool(ask(url, "GET", "/api/state")["update"]["phase"] == "ready")
+
+    wait(ready, "没有下载好")
+    ask(url, "POST", "/api/app/update")
+    began = time.monotonic()
+
+    def reopened() -> Any:
+        found = json.loads((data / "panel.json").read_text("utf-8"))
+        return found if found["pid"] != panel["pid"] else None
+
+    again = wait(reopened, "没有重新打开")
+    print(f"  {time.monotonic() - began:.1f} 秒后重新打开了")
+    check(ask(again["url"], "GET", "/api/state")["version"], "重新打开以后不能用")
+    log = max((data / "update").glob("install-*.log"), key=lambda one: one.stat().st_mtime)
+    return "Installation process succeeded." in log.read_text("utf-8", "replace")
+
+
+def tidy(program: Path) -> None:
+    """换下来的旧文件要删干净，程序要是完整的。"""
+    check(not list(program.glob("*.old")), "旧版本的文件还在")
+    check((program / "_internal/python313.dll").exists(), "程序不完整")
+
+
+@contextlib.contextmanager
+def github(folder: Path) -> Iterator[None]:
+    """冒充 GitHub，把刚打好的安装程序说成是新版本。
+
+    程序里的地址改不了，所以让它经过代理连到这里，再让它信任这里临时签发的证书。
+    """
+    setup = SETUP.read_bytes()
+    address = f"/JackXing875/FxxkRUC/releases/download/v99.0.0/{SETUP.name}"
+    checksum = f"{hashlib.sha256(setup).hexdigest()}  {SETUP.name}\n"
+    found = {address: setup, f"{address}.sha256": checksum.encode()}
+    trusted = folder / "github.pem"
+    context = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+    context.load_cert_chain(certificate(trusted))
+
+    class Handler(BaseHTTPRequestHandler):
+        protocol_version = "HTTP/1.1"
+
+        def do_CONNECT(self) -> None:
+            if self.path != "github.com:443":
+                self.send_error(403)
+                return
+            self.send_response(200)
+            self.end_headers()
+            self.connection = context.wrap_socket(self.connection, server_side=True)
+            self.rfile, self.wfile = (self.connection.makefile(mode) for mode in ("rb", "wb"))
+
+        def do_HEAD(self) -> None:
+            self.send_response(302)
+            self.send_header(
+                "Location", "https://github.com/JackXing875/FxxkRUC/releases/tag/v99.0.0"
+            )
+            self.send_header("Content-Length", "0")
+            self.end_headers()
+
+        def do_GET(self) -> None:
+            body = found.get(self.path, b"")
+            self.send_response(200 if body else 404)
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+            self.wfile.flush()
+
+        def log_message(self, *_: object) -> None:
+            pass
+
+    server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+    Thread(target=server.serve_forever, daemon=True).start()
+    settings = {
+        "HTTPS_PROXY": f"http://127.0.0.1:{server.server_port}",
+        "REQUESTS_CA_BUNDLE": str(trusted),
+    }
+    os.environ.update(settings)
+    try:
+        yield
+    finally:
+        for name in settings:
+            del os.environ[name]
+        server.shutdown()
+
+
+def certificate(path: Path) -> Path:
+    """给 github.com 签一张只在这里有用的证书，和私钥放在一个文件里。"""
+    key, now = ec.generate_private_key(ec.SECP256R1()), datetime.now(timezone.utc)
+    name = x509.Name([x509.NameAttribute(NameOID.COMMON_NAME, "github.com")])
+    made = (
+        x509.CertificateBuilder()
+        .subject_name(name)
+        .issuer_name(name)
+        .public_key(key.public_key())
+        .serial_number(x509.random_serial_number())
+        .not_valid_before(now - timedelta(days=1))
+        .not_valid_after(now + timedelta(days=1))
+        .add_extension(x509.SubjectAlternativeName([x509.DNSName("github.com")]), critical=False)
+        .add_extension(x509.SubjectKeyIdentifier.from_public_key(key.public_key()), critical=False)
+        .sign(key, hashes.SHA256())
+    )
+    private = key.private_bytes(
+        serialization.Encoding.PEM,
+        serialization.PrivateFormat.PKCS8,
+        serialization.NoEncryption(),
+    )
+    path.write_bytes(made.public_bytes(serialization.Encoding.PEM) + private)
+    return path
 
 
 def window(data: Path) -> str:

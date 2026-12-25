@@ -64,6 +64,10 @@ class FakeRuc:
     """这些接口（末段名称）返回业务错误。"""
     kicked: bool = False
     limited: bool = False
+    stale: set[str] = field(default_factory=set)
+    """这些浏览器会话里的登录链接没有续上，失效了。重新请求一次二维码就又能用。"""
+    forgotten: set[str] = field(default_factory=set)
+    """隔得太久，连登录页也不记得了。"""
 
     executions: set[str] = field(default_factory=set)
     tickets: dict[str, str] = field(default_factory=dict)
@@ -86,6 +90,12 @@ class FakeRuc:
         """相当于在微信里点了确认。"""
         login_lt = link.rpartition("%3D")[2]
         self.tickets[self.pending[login_lt]] = username or self.username
+
+    def neglect_links(self, *, too_long: bool = False) -> None:
+        """登录链接一直没有人续。"""
+        self.stale.update(self.pending.values())
+        if too_long:
+            self.forgotten.update(self.pending.values())
 
     def expire_tokens(self) -> None:
         self.tokens.clear()
@@ -183,15 +193,20 @@ class FakeRuc:
             self.calls.append("generateQRCode")
             if request.args["loginLT"] not in self.pending:
                 return Response("无权限访问", mimetype="text/html")
+            self.stale.discard(browser())
             out = io.BytesIO()
             segno.make("test").save(out, kind="png")
             return Response(out.getvalue())
 
         @app.post("/cas/analogLogin")
-        def poll() -> str:
+        def poll() -> str | Response:
             self.calls.append("analogLogin")
+            if browser() in self.forgotten:
+                return Response("<!DOCTYPE html>", status=401, mimetype="text/html")
             if self.limited:
                 return "userlimit"
+            if browser() in self.stale:
+                return "expired"
             return "success" if browser() in self.tickets else ""
 
     def _jw(self, app: Flask) -> None:

@@ -14,8 +14,8 @@ include_minor = false         # 包括辅修、双学位课程
 include_graduate = false      # 包括研究生课程
 
 [login]
-wait_minutes = 10             # 推送登录链接后，等待确认几分钟
-cooldown_hours = 6            # 两次推送登录链接至少间隔几小时
+cooldown_hours = 6            # 登录链接发出去几小时还没点，就再发一次
+wait_minutes = 10             # 只用于 GitHub Actions：推送登录链接后，等几分钟
 
 [privacy]
 detail = "full"               # 通知里写多少：full 含分数，course 只写课程名，minimal 只说有更新

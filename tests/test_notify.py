@@ -60,7 +60,7 @@ def grade() -> Message:
 
 
 def login() -> Message:
-    return messages.login_needed("https://cas.test/x?a=1&b=2", PNG, 10)("full")
+    return messages.login_needed("https://cas.test/x?a=1&b=2", PNG, "请在 10 分钟内点。")("full")
 
 
 # ---- 内容 ----

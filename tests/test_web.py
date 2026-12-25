@@ -257,9 +257,9 @@ def test_another_account_needs_confirmation(
 def test_logout_keeps_the_grades(client: FlaskClient, ruc: FakeRuc, panel: Panel) -> None:
     scan(client, ruc)
     panel.monitor.check()
-    panel.monitor.cancel_prompt.clear()
+    panel.monitor.invitation = panel.monitor.login.start_wechat()
     assert client.post("/api/logout", headers=HEADERS).status_code == 200
-    assert panel.monitor.cancel_prompt.is_set()  # 推送出去的登录链接也不用等了
+    assert panel.monitor.invitation is None  # 推送出去的登录链接也不用等了
     state = client.get("/api/state").json
     assert state["account"] is None
     assert len(state["grades"]["courses"]) == 2

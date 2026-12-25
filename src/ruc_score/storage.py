@@ -285,7 +285,7 @@ def write_private(path: Path, data: bytes) -> None:
             file.write(data)
             file.flush()
             os.fsync(file.fileno())  # 不等它真的写进硬盘就替换，断电后留下的可能是空文件
-        _patiently(lambda: Path(temp).replace(path))
+        rename(Path(temp), path)
     except BaseException:
         with contextlib.suppress(OSError):
             Path(temp).unlink()
@@ -295,6 +295,11 @@ def write_private(path: Path, data: bytes) -> None:
 def private_dir(path: Path) -> None:
     """数据目录。里面有日志和通知渠道的密钥，不让同一台机器上的其他人进来。"""
     path.mkdir(mode=0o700, parents=True, exist_ok=True)
+
+
+def rename(path: Path, target: Path) -> None:
+    """改名，``target`` 原来的内容就没有了。"""
+    _patiently(lambda: path.replace(target))
 
 
 def delete(path: Path) -> None:

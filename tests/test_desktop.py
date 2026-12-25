@@ -230,7 +230,7 @@ def test_notifications_use_our_own_icon(
     channel = create_channel({"type": "desktop"})
     channel.send(Message("出分了", "第一行\n\n第二行", "", ""))
     assert ui[0].balloons.pop() == ("出分了", "第一行\n第二行")
-    channel.send(messages.login_needed("https://cas.test/x", b"png", 10)("full"))
+    channel.send(messages.login_needed("https://cas.test/x", b"png", "")("full"))
     _, text = ui[0].balloons.pop()
     assert "https" not in text and "重新登录" in text
 

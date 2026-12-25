@@ -1,4 +1,4 @@
-# 打包 Windows 安装程序，再把安装、升级、卸载走一遍。由 ci.yml 和 release.yml 调用。
+# 打包 Windows 安装程序，再把安装、更新、卸载走一遍。由 ci.yml 和 release.yml 调用。
 name: 打包桌面版
 
 on:

@@ -43,7 +43,7 @@ present: Callable[[Message], None] | None = None
 def brief(message: Message) -> str:
     """弹出来的通知地方小，最多显示四行。"""
     if message.image:  # 别的渠道里写的是怎么用微信点开登录链接
-        return "教务系统的登录已过期，暂时无法查分。点这里重新登录。"
+        return "教务系统的登录已过期，暂时不能查分和选课。点这里重新登录。"
     return "\n".join(line for line in message.text.splitlines() if line)[:240]
 
 

@@ -35,6 +35,14 @@ class AccountMismatch(LoginFailed):
     """登录成功了，但不是这里绑定的那个学号。"""
 
 
+class AccountLimited(LoginFailed):
+    """在微信里确认了，但是这个微信登录不了，只能用密码。"""
+
+
+class LinkExpired(LoginFailed):
+    """微信登录的二维码和链接失效了，续不回来，要换一个新的。"""
+
+
 class NetworkError(RucScoreError):
     """学校服务器连不上，或返回了网关错误。通常过一会儿就好。"""
 

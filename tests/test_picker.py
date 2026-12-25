@@ -826,12 +826,8 @@ def test_does_not_hang_while_the_login_is_in_use(
     picker: Picker, monitor: Monitor, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     monkeypatch.setattr("ruc_score.monitor.BORROW_SECONDS", 0.05)
-    with monitor._running:
-        with pytest.raises(NetworkError, match="正在查分"):
-            picker.rounds()
-        monitor.activity = "awaiting_login"
-        with pytest.raises(NetworkError, match="等你确认登录"):
-            picker.rounds()
+    with monitor._running, pytest.raises(NetworkError, match="正在查分"):
+        picker.rounds()
 
 
 def test_does_not_block_the_page(

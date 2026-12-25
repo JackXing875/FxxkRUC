@@ -195,7 +195,7 @@ function headline({ account, monitor, server }, news, term, actions, lost) {
   if (news.length) {
     const report = (detail, button) => say(newsTitle(news) + tail, [breakdown(news), detail], button);
     if (!account) return report('已经退出登录，查分停着。', login('登录'));
-    if (activity === 'awaiting_login') return report('登录过期了，链接已经推送到你的通知渠道，也可以直接在这里登录。', login('在这里登录'));
+    if (activity === 'awaiting_login') return report('登录过期了，链接已经发到你的通知渠道，也可以直接在这里登录。', login('在这里登录'));
     if (needsLogin(account, monitor)) return report(`登录过期了，查分停着。${last}。`, login('重新登录'));
     return report(problem ? `${problem}${next}。` : checked, check);
   }
@@ -205,7 +205,7 @@ function headline({ account, monitor, server }, news, term, actions, lost) {
       : say('登录后开始查分', '用微信扫一下就行，不用保存密码。', login('登录'));
   }
   if (activity === 'awaiting_login') {
-    const detail = '链接已经推送到你的通知渠道，在微信里点开并确认；也可以直接在这里登录。';
+    const detail = '登录链接已经发到你的通知渠道，看到的时候在微信里点开就行，不用赶时间；也可以直接在这里登录。';
     return say('登录过期了，等你在微信里确认', detail, login('在这里登录'));
   }
   if (needsLogin(account, monitor)) {

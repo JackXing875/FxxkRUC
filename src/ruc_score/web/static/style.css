@@ -92,6 +92,7 @@ main:focus { outline: none; }
 .bar nav a:hover { color: var(--accent); text-decoration: none; }
 .bar nav a[aria-current] { border-color: currentColor; color: var(--accent); }
 #account { max-width: 9em; overflow: hidden; color: var(--ink-2); font-size: 14px; text-overflow: ellipsis; white-space: nowrap; }
+#update { min-height: 32px; padding: 0 12px; border-color: var(--accent); color: var(--accent); font-size: 13px; white-space: nowrap; }
 #theme { width: 36px; min-height: 36px; padding: 0; border-color: var(--line); border-radius: 50%; color: var(--ink-2); }
 #theme:hover { border-color: var(--line-2); color: var(--ink); }
 #theme svg { fill: none; stroke: currentColor; stroke-width: 1.5; stroke-linecap: round; stroke-linejoin: round; }

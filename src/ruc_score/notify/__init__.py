@@ -79,6 +79,11 @@ class Notifier:
             nth = sum(other.type == channel.type for other in self.channels.values()) + 1
             self.channels[channel.type if nth == 1 else f"{channel.type}-{nth}"] = channel
 
+    @property
+    def reaches_phone(self) -> bool:
+        """不在电脑旁边也收得到。"""
+        return any(channel.type != "desktop" for channel in self.channels.values())
+
     def __bool__(self) -> bool:
         return bool(self.channels)
 

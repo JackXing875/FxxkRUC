@@ -18,6 +18,7 @@ from ruc_score.client.jw import PATHS
 from ruc_score.config import Config
 from ruc_score.diff import Change, compare
 from ruc_score.errors import (
+    AccountLimited,
     ApiError,
     Elsewhere,
     LoginFailed,
@@ -43,7 +44,13 @@ STUMBLES_ALLOWED = 4
 """程序自身连续出错这么多次（约七分钟）之后，通知本人。"""
 OUTAGE_FAILURES = 6
 OUTAGE_SECONDS = 3 * 3600
-
+NAP_SECONDS = 30
+"""睡着的时候，最多隔这么久看一眼时间。"""
+ASK_SECONDS = (3, 10)
+"""登录链接发出去以后，隔几秒问一次本人点了没有。头十分钟问得勤，之后慢一点。"""
+KEEN_SECONDS = 10 * 60
+NEW_LINK_SECONDS = 3600
+"""发出去的链接失效了，至少隔这么久才发新的，免得反复打扰。"""
 
 Activity = Literal["idle", "checking", "awaiting_login"]
 
@@ -85,9 +92,8 @@ class Monitor:
         self.login = LoginService(config, self.store)
         self.attended = attended
         """有界面可以登录：第一次登录由本人在界面上完成，不必推送链接。"""
-        self.cancel_prompt = Event()
-        """本人已通过别的方式登录，不必再等推送出去的那个链接。"""
-        self.activity: Activity = "idle"
+        self.invitation: PendingWeChat | None = None
+        """推送出去、本人还没有点的登录链接。没点之前一直替它续着，什么时候点都行。"""
         self.next_at = 0.0
         self.last_result: Result | None = None
         self.trouble = ""
@@ -96,6 +102,14 @@ class Monitor:
         """最近一次通知有哪些渠道没发出去，以及原因。"""
         self._clock = clock
         self._on_login_prompt = on_login_prompt
+        self._resident = False
+        """一直在后台运行，不是只查一次。"""
+        self._link_lost = True
+        """上次推送的链接已经不能用了：程序重启过，或者电脑睡眠太久，续不回来了。"""
+        self._refusal: LoginFailed | None = None
+        """本人在微信里确认了，但是没能登录。"""
+        self._invited_at = 0.0
+        self._checking = False
         self._running = Lock()
         self._stopping = Event()
         self._hurry = Event()
@@ -114,21 +128,35 @@ class Monitor:
     def now(self) -> float:
         return self._clock()
 
+    @property
+    def activity(self) -> Activity:
+        if self._checking:
+            return "checking"
+        return "awaiting_login" if self.invitation else "idle"
+
     # ---- 单次检查 ----
 
     def check(self, *, prompt: bool = False, force: bool = True) -> Result:
         """查一次成绩。
 
-        ``prompt``：登录失效时推送登录链接并等待确认，用于无人值守的场景。
+        ``prompt``：登录失效时推送登录链接，用于无人值守的场景。
         ``force``：忽略"给本人让路"的等待期，用于手动触发。
         """
-        self.last_result = result = self._check(prompt, force)
-        return result
+        return self._conclude(self._check(prompt, force))
 
     def keep_alive(self) -> Result:
         """只维持登录，不查成绩。"""
-        self.last_result = result = self._keep_alive()
+        return self._conclude(self._keep_alive())
+
+    def _conclude(self, result: Result) -> Result:
+        if result.ok:  # 已经登录好了
+            self.uninvite()
+        self.last_result = result
         return result
+
+    def uninvite(self) -> None:
+        """不再等推送出去的那个链接：本人用别的方式登录了，或者主动退出了。"""
+        self.invitation = None
 
     @contextlib.contextmanager
     def borrow(self) -> Iterator[RucClient]:
@@ -137,8 +165,7 @@ class Monitor:
         token 一续期，旧的就可能作废，所以大家轮流用同一份，不能各拿各的。
         """
         if not self._running.acquire(timeout=BORROW_SECONDS):
-            waiting = self.activity == "awaiting_login"
-            raise NetworkError("正在等你确认登录" if waiting else "正在查分，过一会儿再试")
+            raise NetworkError("正在查分，过一会儿再试")
         try:
             state = self.store.load()
             with self._client(state) as client:
@@ -177,17 +204,16 @@ class Monitor:
 
     def _check(self, prompt: bool, force: bool) -> Result:
         with self._running:
-            self.cancel_prompt.clear()
             state = self.store.load()
             if not force and 0 < state.busy_until - self._clock() <= YIELD_SECONDS:
                 return Result(Status.BUSY, "你正在使用教务系统，稍后再查")
-            self.activity = "checking"
+            self._checking = True
             try:
                 result = self._attempt(state)
                 if result.status is Status.LOGIN_REQUIRED and prompt and self._prompt_login(state):
                     result = self._attempt(self.store.load())
             finally:
-                self.activity = "idle"
+                self._checking = False
             return result
 
     def _keep_alive(self) -> Result:
@@ -361,45 +387,118 @@ class Monitor:
         return _has_newer_login(self.store.load(), used)
 
     def _prompt_login(self, state: State) -> bool:
-        """把登录链接推送出去并等待确认；成功登录返回 ``True``。"""
+        """把登录链接推送出去。已经登录好了，或者等到了本人确认，返回 ``True``。
+
+        只有查一次就结束的才在这里等。一直运行的不等，发完就去做别的，见 :meth:`_glance`。
+        """
         if self._logged_in_elsewhere(state):
             return True
-        now = self._clock()
-        cooldown = self.config.login.cooldown_hours * 3600
+        now, cooldown = self._clock(), self.config.login.cooldown_hours * 3600
         if not self.notifier or not self.config.monitor.is_active(now):
             return False
         if self.attended and not state.session:  # 还没登录过，或者本人主动退出了
             return False
+        if self._refusal:
+            cooldown = 0
+        elif self._resident and self._link_lost:
+            cooldown = min(cooldown, NEW_LINK_SECONDS)
         if state.login_prompted_at and 0 <= now - state.login_prompted_at < cooldown:
-            log.info("登录链接在 %g 小时内已推送过，暂不重复打扰", self.config.login.cooldown_hours)
+            if not self.invitation:
+                log.info("刚推送过登录链接，暂不重复打扰")
             return False
-        minutes = self.config.login.wait_minutes
-        pending: PendingWeChat | None = None
-        try:
-            pending = self.login.start_wechat()
-            message = messages.login_needed(pending.link, pending.image, minutes)
-        except (LoginFailed, NetworkError) as exc:
-            log.warning("生成登录链接失败：%s", exc)
-            where = "打开面板" if self.attended else "运行 `ruc-score login`"
-            message = messages.login_expired_hint(f"请{where}重新登录。")
-        if not any(item.ok for item in self._send(message).values()):
+        useful = self._link_is_useful()
+        pending = self._new_link() if useful else None
+        if not any(item.ok for item in self._send(self._login_message(pending)).values()):
             return False
+        self._link_lost, self._refusal = useful and pending is None, None
         with self.store.update() as latest:
-            if not _has_newer_login(latest, state):
-                latest.login_prompted_at = now
-        return pending is not None and self._await_confirmation(pending, minutes, state)
-
-    def _await_confirmation(self, pending: PendingWeChat, minutes: float, state: State) -> bool:
-        def look_around(_: float) -> None:
-            if self._stopping.is_set() or self._logged_in_elsewhere(state):
-                self.cancel_prompt.set()
-
+            if _has_newer_login(latest, state):
+                return True
+            latest.login_prompted_at = now
+        if pending is None:
+            return False
         if self._on_login_prompt:
             self._on_login_prompt(pending)
-        log.info("登录链接已推送，等待确认（最多 %g 分钟）", minutes)
-        self.activity = "awaiting_login"
+        if not self._resident:
+            return self._await_confirmation(pending, state)
+        log.info("登录链接已推送，等本人确认")
+        self.invitation, self._invited_at = pending, now
+        return False
+
+    def _link_is_useful(self) -> bool:
+        if isinstance(self._refusal, AccountLimited):
+            return False
+        # 一直运行的，手机上收不到、终端里也不显示二维码，就没有地方点
+        return not self._resident or self.notifier.reaches_phone or bool(self._on_login_prompt)
+
+    def _new_link(self) -> PendingWeChat | None:
         try:
-            pending.wait(minutes * 60, cancel=self.cancel_prompt, on_tick=look_around)
+            return self.login.start_wechat()
+        except (LoginFailed, NetworkError) as exc:
+            log.warning("生成登录链接失败：%s", exc)
+            return None
+
+    def _login_message(self, pending: PendingWeChat | None) -> Compose:
+        # 异常里后面的话是写给命令行的
+        reason = str(self._refusal).partition("。")[0].partition("，请改用")[0]
+        refused = f"刚才没能登录：{reason}。" if self._refusal else ""
+        if pending is None:
+            where = "打开面板" if self.attended else "运行 `ruc-score login`"
+            how = "，用密码登录" if isinstance(self._refusal, AccountLimited) else "重新登录"
+            return messages.login_expired_hint(f"{refused}请{where}{how}。")
+        options = self.config.login
+        limit = (
+            f"RUC-Score 开着的时候，{options.cooldown_hours:g} 小时内都有效，不用马上点。"
+            if self._resident
+            else f"请在 {options.wait_minutes:g} 分钟内点。"
+        )
+        return messages.login_needed(pending.link, pending.image, limit, refused)
+
+    def _glance(self) -> float:
+        """推送出去的登录链接，看看本人点了没有。返回最多过多少秒再来看。"""
+        pending = self.invitation
+        if pending is None:
+            return NAP_SECONDS
+        # 选课那边正在用登录态，或者正在搬到服务器上，这次就不看了
+        if self._running.acquire(blocking=False):
+            try:
+                self._ask(pending)
+            finally:
+                self._running.release()
+        return ASK_SECONDS[self._clock() - self._invited_at > KEEN_SECONDS]
+
+    def _ask(self, pending: PendingWeChat) -> None:
+        try:
+            if pending.poll():
+                log.info("登录成功")
+                self.uninvite()
+                self._hurry.set()
+        except LoginFailed as exc:
+            log.warning("推送出去的登录链接不能用了：%s", exc)
+            self.uninvite()
+            self._link_lost = True
+            if pending.confirmed or isinstance(exc, AccountLimited):
+                self._refusal = exc  # 本人还拿着手机，马上告诉他
+                self._hurry.set()
+        except (ApiError, NetworkError) as exc:
+            # 一时出错，过一会儿接着问。尤其是本人已经点过了的时候，不能让那一次白费
+            log.debug("还不知道本人点了没有：%s", exc)
+        except Elsewhere:
+            raise
+        except Exception as exc:  # 例如硬盘写满了，登录存不下来。接着试，不能让循环停掉
+            expected = isinstance(exc, RucScoreError)
+            log.error("登录时出错：%s", exc, exc_info=None if expected else exc)
+
+    def _await_confirmation(self, pending: PendingWeChat, state: State) -> bool:
+        cancel, minutes = Event(), self.config.login.wait_minutes
+
+        def look_around(_: float) -> None:
+            if self._stopping.is_set() or self._logged_in_elsewhere(state):
+                cancel.set()
+
+        log.info("登录链接已推送，等待确认（最多 %g 分钟）", minutes)
+        try:
+            pending.wait(minutes * 60, cancel=cancel, on_tick=look_around)
         except (ApiError, LoginFailed, LoginRequired, NetworkError) as exc:
             if self._logged_in_elsewhere(state):
                 return True
@@ -418,6 +517,7 @@ class Monitor:
 
         没有人会一直盯着后台程序，所以出了意外也不能停：记下来，过一会儿再试。
         """
+        self._resident = True
         while not self._stopping.is_set():
             self._hurry.clear()
             manual, self._manual = self._manual, False
@@ -461,7 +561,6 @@ class Monitor:
 
     def stop(self) -> None:
         self._stopping.set()
-        self.cancel_prompt.set()
         self._hurry.set()
 
     def retire(self, timeout: float) -> bool:
@@ -481,7 +580,7 @@ class Monitor:
             self.next_at = until()
             return self.next_at
 
-        nap(due, self._hurry, self._clock)
+        nap(due, self._hurry, self._clock, self._glance)
 
     def next_check(self, result: Result, finished: float, jitter: float = 1.0) -> float:
         """上一次检查在 ``finished`` 时结束，下一次应当在什么时候。"""
@@ -501,11 +600,16 @@ class Monitor:
         return finished + delay
 
 
-def nap(until: Callable[[], float], hurry: Event, clock: Callable[[], float]) -> None:
+def nap(
+    until: Callable[[], float],
+    hurry: Event,
+    clock: Callable[[], float],
+    glance: Callable[[], float] = lambda: NAP_SECONDS,
+) -> None:
     """睡到 ``until()``，或者被 ``hurry`` 叫醒。
 
     每次最多睡半分钟再看一眼时间：笔记本合盖几小时后再打开，也会马上醒来，
-    而不是接着数完剩下的几分钟。
+    而不是接着数完剩下的几分钟。``glance`` 在每次躺下之前做一次，返回这次最多睡几秒。
     """
     latest = clock()
     while not hurry.is_set():
@@ -514,7 +618,7 @@ def nap(until: Callable[[], float], hurry: Event, clock: Callable[[], float]) ->
         if now >= at or now < latest - 60:
             break
         latest = now
-        hurry.wait(min(at - now, 30))
+        hurry.wait(min(at - now, glance()))
 
 
 def _make_way(state: State, now: float) -> None:

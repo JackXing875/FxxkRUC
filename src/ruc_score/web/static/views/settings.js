@@ -21,6 +21,7 @@ function keep(data) {
   saved = JSON.stringify(data);
 }
 const dirty = () => JSON.stringify(draft) !== saved;
+export const unsaved = dirty;
 window.addEventListener('beforeunload', (event) => dirty() && event.preventDefault());
 
 // 桌面版关窗口之前会来问一声，因为那里没有浏览器的「要离开吗」
@@ -120,11 +121,9 @@ export default function settings(root, actions) {
           h(
             'p',
             { class: 'fill' },
-            '登录过期时推送链接，等你 ',
-            numberInput(draft.login, 'wait_minutes', '等待分钟数', 1, 60),
-            ' 分钟；',
+            '登录过期时把登录链接发给你，过 ',
             numberInput(draft.login, 'cooldown_hours', '间隔小时数', 1, 72),
-            ' 小时内不重复推送。',
+            ' 小时还没点，就再发一次。',
           ),
           h(
             'div',
@@ -221,8 +220,9 @@ export default function settings(root, actions) {
 }
 
 const LEVELS = { ok: '正常', todo: '待办', failed: '失败' };
+const RELEASES = 'https://github.com/JackXing875/FxxkRUC/releases/latest';
 
-/** 「程序」一栏：开机自启（只有桌面版有）、检查更新、诊断。 */
+/** 「程序」一栏：开机自启和自动更新（只有桌面版有）、检查更新、诊断。 */
 function program(actions) {
   const startup = h('input', { type: 'checkbox' });
   startup.addEventListener('change', busy(async () => {
@@ -231,12 +231,19 @@ function program(actions) {
   }));
   const toggle = h('div', { class: 'checks', hidden: true }, h('label', null, startup, '开机自动启动，不打开窗口，只在后台运行'));
   const answer = h('div', { role: 'status' });
+  const upgrade = h('button', { class: 'primary', hidden: true, onclick: busy(actions.update) });
+  const fresh = h('div', { role: 'status' });
+  const news = slot(fresh);
+  const look = h('button', { onclick: busy(update) }, '检查更新');
   let current;
-  const update = async () => {
-    const { page, version: newer } = await api('update', { method: 'POST' });
-    const link = h('a', { href: page, target: '_blank', rel: 'noreferrer' }, '去下载');
-    answer.replaceChildren(h('p', null, newer ? [`有新版本 ${newer}，`, link, '。'] : `${current} 已经是最新版。`));
-  };
+  let automatic; // 能自己下载、自己装
+  async function update() {
+    const { version: newer } = await api('update', { method: 'POST' });
+    answer.replaceChildren();
+    if (!newer) answer.append(h('p', null, `${current} 已经是最新版。`));
+    else if (automatic) await actions.refresh();
+    else answer.append(h('p', null, `有新版本 ${newer}，`, download('去下载'), '。'));
+  }
   const diagnose = async () => {
     answer.replaceChildren(h('p', { class: 'loading' }, '正在逐项检查'));
     try {
@@ -251,15 +258,33 @@ function program(actions) {
       '程序',
       toggle,
       h('p', { class: 'hint' }, clauses('查不了成绩，或者收不到通知时，可以诊断一下，看看是哪里的问题。')),
-      h('div', { class: 'row' }, h('button', { onclick: busy(update) }, '检查更新'), h('button', { onclick: busy(diagnose) }, '诊断')),
+      fresh,
+      h('div', { class: 'row' }, upgrade, look, h('button', { onclick: busy(diagnose) }, '诊断')),
       answer,
     ),
-    update({ autostart, version }) {
+    update({ autostart, update: found, version }) {
       toggle.hidden = autostart == null;
       if (!startup.hasAttribute('aria-disabled')) startup.checked = !!autostart;
       current = version;
+      automatic = Boolean(found);
+      upgrade.hidden = found?.phase !== 'ready';
+      upgrade.textContent = `更新到 ${found?.version}`;
+      look.hidden = Boolean(found?.version) && found.phase !== 'waiting';
+      news(found, () => found?.version && progress(found, version));
     },
   };
+}
+
+const download = (text) => h('a', { href: RELEASES, target: '_blank', rel: 'noreferrer' }, text);
+
+/** 新版本准备到哪一步了。 */
+function progress({ done, phase, problem, version }, current) {
+  if (phase === 'installing') return h('p', null, clauses('正在更新，这个窗口会关掉，装好以后自动打开。'));
+  if (phase === 'downloading') return h('p', null, clauses(`有新版本 ${version}，正在下载，${Math.floor(done * 100)}%。`));
+  if (phase === 'ready' && !problem) return h('p', null, clauses(`新版本 ${version} 已经下载好了。`));
+  const what = phase === 'ready' ? `没有更新到 ${version}，现在还是 ${current}。` : `有新版本 ${version}，还没有下载完。`;
+  const next = phase === 'ready' ? '可以再试一次，也可以' : '过一会儿会接着下载，也可以';
+  return h('p', { class: 'problem' }, clauses(`${what}${problem}。${next}`), download('自己下载安装'), '。');
 }
 
 function report(found) {

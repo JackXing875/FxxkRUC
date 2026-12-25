@@ -1,8 +1,9 @@
 from __future__ import annotations
 
+import contextlib
 import threading
 import time
-from collections.abc import Callable
+from collections.abc import Callable, Iterator
 from dataclasses import replace
 
 import pytest
@@ -11,7 +12,7 @@ from conftest import Clock, Inbox, sign_in
 from fake_ruc import FakeRuc, course, summary
 from ruc_score import storage
 from ruc_score.client import RucClient, jw
-from ruc_score.errors import NetworkError, StateError
+from ruc_score.errors import LoginRequired, NetworkError, StateError
 from ruc_score.login import LoginService, PendingWeChat
 from ruc_score.models import Snapshot
 from ruc_score.monitor import OUTAGE_SECONDS, YIELD_SECONDS, Monitor, Result, Status
@@ -385,6 +386,185 @@ def test_login_link_is_not_pushed_at_night(
     ruc.expire_everything()
     assert ready.check(prompt=True).status is Status.LOGIN_REQUIRED
     assert inbox == []
+
+
+@contextlib.contextmanager
+def staying(monitor: Monitor, monkeypatch: pytest.MonkeyPatch) -> Iterator[list[Status]]:
+    """在后台一直运行，直到 with 结束。"""
+    monkeypatch.setattr("ruc_score.monitor.ASK_SECONDS", (0.02, 0.02))
+    monkeypatch.setattr("ruc_score.monitor.NAP_SECONDS", 0.02)
+    seen: list[Status] = []
+    thread = threading.Thread(target=monitor.watch, args=(lambda r: seen.append(r.status),))
+    thread.start()
+    try:
+        yield seen
+    finally:
+        monitor.stop()
+        thread.join(timeout=10)
+        assert not thread.is_alive()
+
+
+def until(condition: Callable[[], object], timeout: float = 10) -> None:
+    deadline = time.monotonic() + timeout
+    while not condition():
+        assert time.monotonic() < deadline, "没有等到"
+        time.sleep(0.01)
+
+
+def test_login_link_can_be_opened_hours_later(
+    ruc: FakeRuc, ready: Monitor, inbox: Inbox, clock: Clock, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    ruc.expire_everything()
+    ruc.rows[1] = course("微观经济学", "87")
+    with staying(ready, monkeypatch) as seen:
+        until(lambda: seen == [Status.LOGIN_REQUIRED])
+        assert ready.activity == "awaiting_login"
+        assert ready.last_result and ready.last_result.status is Status.LOGIN_REQUIRED
+        assert "6 小时内都有效" in inbox[0].text
+        with pytest.raises(LoginRequired), ready.borrow() as client:  # 等的时候不占着登录态
+            client.ensure()
+
+        clock.forward(5 * 3600)
+        until(lambda: seen.count(Status.LOGIN_REQUIRED) > 1)
+        ruc.confirm(inbox[0].url)
+        until(lambda: Status.UPDATED in seen)
+    assert ready.invitation is None
+    assert inbox.titles == ["需要重新登录教务系统", "出分了：微观经济学 87"]
+
+
+def test_another_link_is_sent_if_nobody_opens_the_first(
+    ruc: FakeRuc, ready: Monitor, inbox: Inbox, clock: Clock, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    ruc.expire_everything()
+    with staying(ready, monkeypatch) as seen:
+        until(lambda: seen)
+        clock.forward(6 * 3600 + 1)
+        until(lambda: len(inbox) == 2)
+        assert inbox[0].url != inbox[1].url
+        ruc.confirm(inbox[1].url)
+        until(lambda: Status.UNCHANGED in seen)
+
+
+def test_expired_link_is_replaced_but_not_at_once(
+    ruc: FakeRuc, ready: Monitor, inbox: Inbox, clock: Clock, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """电脑睡眠太久，链接续不回来了。早点换新的，但不能一直发。"""
+    ruc.expire_everything()
+    with staying(ready, monkeypatch) as seen:
+        until(lambda: seen)
+        ruc.neglect_links(too_long=True)
+        until(lambda: ready.invitation is None)
+        for _ in range(2):
+            before = len(seen)
+            clock.forward(20 * 60)
+            until(lambda before=before: len(seen) > before)  # type: ignore[misc]
+        assert len(inbox) == 1
+        clock.forward(25 * 60)
+        until(lambda: len(inbox) == 2)
+        ruc.confirm(inbox[1].url)
+        until(lambda: Status.UNCHANGED in seen)
+
+
+def test_new_link_after_a_restart(
+    ruc: FakeRuc, ready: Monitor, inbox: Inbox, clock: Clock, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """程序重启以后，之前发的链接就没用了。"""
+    ruc.expire_everything()
+    with staying(ready, monkeypatch) as seen:
+        until(lambda: seen)
+    clock.forward(1800)
+    with staying(Monitor(ready.config, clock=clock), monkeypatch) as seen:
+        until(lambda: seen)
+        assert len(inbox) == 1  # 才过半小时
+        clock.forward(1801)
+        until(lambda: len(inbox) == 2)
+
+
+@pytest.mark.parametrize(
+    ("limited", "hint"),
+    [
+        (False, "刚才没能登录：刚才登录的不是这里绑定的账号。"),
+        (True, "刚才没能登录：该微信对应多个账号或账号受限。请打开面板，用密码登录。"),
+    ],
+)
+def test_explains_why_the_confirmation_did_not_work(
+    limited: bool,
+    hint: str,
+    ruc: FakeRuc,
+    ready: Monitor,
+    inbox: Inbox,
+    clock: Clock,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """本人还拿着手机，马上说明原因，不等下一次查分。"""
+    ready.attended = True
+    ruc.expire_everything()
+    with staying(ready, monkeypatch) as seen:
+        until(lambda: len(inbox) == 1)
+        if limited:
+            ruc.limited = True
+        else:
+            ruc.confirm(inbox[0].url, "2023200002")
+        until(lambda: len(inbox) == 2)
+        assert hint in inbox[1].text
+        assert "ruc-score" not in inbox[1].text
+        until(lambda: len(seen) == 2)
+        assert bool(ready.invitation) is not limited  # 换个微信还能再点，受限的就只能用密码
+        assert len(inbox) == 2
+
+
+def test_no_link_where_it_cannot_be_opened(
+    ruc: FakeRuc, ready: Monitor, clock: Clock, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """只在电脑上弹通知的，手机上点不到链接，就直接请本人打开面板。"""
+    popups: list[str] = []
+    monkeypatch.setattr(Desktop, "send", lambda _, message: popups.append(message.text))
+    ready.reconfigure(replace(ready.config, notify=[{"type": "desktop"}]))
+    ready.attended = True
+    drawn = ruc.count("generateQRCode")
+    ruc.expire_everything()
+    with staying(ready, monkeypatch) as seen:
+        until(lambda: seen)
+        clock.forward(2 * 3600)
+        until(lambda: len(seen) >= 2)
+    assert popups == ["教务系统的登录已过期，暂时不能查分和选课。\n请打开面板重新登录。"]
+    assert ruc.count("generateQRCode") == drawn
+
+
+def test_waiting_survives_a_locked_file(
+    ruc: FakeRuc, ready: Monitor, inbox: Inbox, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """本人确认了，正好存不下来：接着试，不能停掉，也不用再确认一次。"""
+    finish, attempts = LoginService.finish, []
+
+    def locked(self: LoginService, *args: object) -> object:
+        attempts.append(1)
+        if len(attempts) < 3:
+            raise PermissionError(13, "文件正在使用")
+        return finish(self, *args)  # type: ignore[arg-type]
+
+    monkeypatch.setattr(LoginService, "finish", locked)
+    ruc.expire_everything()
+    with staying(ready, monkeypatch) as seen:
+        until(lambda: len(inbox) == 1)
+        ruc.confirm(inbox[0].url)
+        until(lambda: Status.UNCHANGED in seen)
+    assert len(inbox) == 1
+
+
+def test_link_is_left_alone_while_moving(
+    ruc: FakeRuc, ready: Monitor, inbox: Inbox, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """正在搬到服务器上，这时在电脑上登录会把服务器上的挤掉。"""
+    ruc.expire_everything()
+    with staying(ready, monkeypatch) as seen:
+        until(lambda: seen)
+        assert ready.retire(10)
+        ruc.confirm(inbox[0].url)
+        asked = ruc.count("analogLogin")
+        time.sleep(0.2)
+        assert ruc.count("analogLogin") == asked
+        assert seen == [Status.LOGIN_REQUIRED]
 
 
 def test_checking_does_not_overwrite_a_newer_login(ruc: FakeRuc, ready: Monitor) -> None:

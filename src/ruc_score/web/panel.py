@@ -10,6 +10,7 @@ import base64
 import logging
 import secrets
 import time
+from dataclasses import asdict
 from threading import Event, Lock, Thread
 from typing import TYPE_CHECKING, Any, Literal, Protocol
 
@@ -33,6 +34,7 @@ from ruc_score.remote.place import Place
 from ruc_score.web import view
 
 if TYPE_CHECKING:
+    from ruc_score.desktop.updater import Updater
     from ruc_score.remote.server import Server
 
 HALT_SECONDS = 150
@@ -47,6 +49,9 @@ log = logging.getLogger(__name__)
 
 class Shell(Protocol):
     """桌面版的窗口和图标。网页版没有。"""
+
+    updater: Updater | None
+    """用安装程序装的才能自己更新。"""
 
     def show(self) -> None:
         """打开窗口，已经开着就放到最前面。"""
@@ -169,6 +174,7 @@ class Panel:
             "version": __version__,
             "demo": self.demo,
             "autostart": autostart.enabled() if self.shell else None,
+            "update": asdict(self.updater.progress) if self.updater else None,
             "server": server.view() if server else None,
             "setup": setup.view() if setup else None,
             "move": self.outbox.move if self.outbox else "",
@@ -255,7 +261,7 @@ class Panel:
 
     def logout(self) -> None:
         self.monitor.login.logout()
-        self.monitor.cancel_prompt.set()
+        self.monitor.uninvite()
         self.changed()
 
     def _password_login(self) -> PendingPassword:
@@ -265,7 +271,7 @@ class Panel:
 
     def _logged_in(self, session: Session) -> dict[str, Any]:
         self._pending = None
-        self.monitor.cancel_prompt.set()
+        self.monitor.uninvite()
         self.monitor.check_soon()
         self.picker.hurry()
         return {"done": True, "name": session.name}
@@ -334,8 +340,22 @@ class Panel:
             raise ConfigError("请用 `ruc-score autostart` 设置开机自启")
         autostart.register() if on else autostart.disable()
 
+    @property
+    def updater(self) -> Updater | None:
+        return self.shell.updater if self.shell else None
+
     def newer_version(self) -> dict[str, str]:
-        return {"version": update.newer_version(), "page": update.RELEASES}
+        version = update.newer_version()
+        if version and self.updater:
+            self.updater.hurry(version)
+        return {"version": version, "page": update.RELEASES}
+
+    def install_update(self) -> None:
+        if not self.updater:
+            raise ConfigError("请到发布页下载新版本")
+        if self.server and self.server.setup and self.server.setup.running:
+            raise ConfigError("正在往服务器上安装，等它装好再更新")
+        self.updater.install()
 
     def diagnose(self) -> list[dict[str, str]]:
         if self.demo:

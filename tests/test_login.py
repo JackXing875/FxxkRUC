@@ -9,7 +9,7 @@ from fake_ruc import LOGIN_PAGE, FakeRuc
 from ruc_score.client.cas import parse_login_page
 from ruc_score.client.crypto import rsa_encrypt
 from ruc_score.config import Config
-from ruc_score.errors import ApiError, LoginFailed, LoginRequired
+from ruc_score.errors import ApiError, LinkExpired, LoginFailed, LoginRequired
 from ruc_score.login import LoginService
 from ruc_score.storage import State, Vault, export_session
 
@@ -75,6 +75,23 @@ def test_qrcode_is_renewed_before_it_expires(ruc: FakeRuc, service: LoginService
     pending._login.refreshed_at -= 178
     pending.poll()
     assert ruc.count("generateQRCode") == 2
+
+
+def test_neglected_link_is_brought_back(ruc: FakeRuc, service: LoginService) -> None:
+    """电脑睡眠过，二维码没来得及续：重新请求一次就又能用了，不用本人换一个。"""
+    pending = service.start_wechat()
+    ruc.neglect_links()
+    assert pending.poll() is None
+    ruc.confirm(pending.link)
+    assert pending.poll() is not None
+
+
+def test_forgotten_link_is_noticed(ruc: FakeRuc, service: LoginService) -> None:
+    """隔得太久，续不回来了：要说出来，不能一直等下去。"""
+    pending = service.start_wechat()
+    ruc.neglect_links(too_long=True)
+    with pytest.raises(LinkExpired, match="已经失效"):
+        pending.wait(10)
 
 
 def test_restricted_wechat_account(ruc: FakeRuc, service: LoginService) -> None:
