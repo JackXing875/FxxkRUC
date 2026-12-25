@@ -615,8 +615,11 @@ def test_old_refusal_is_not_brought_up_again(
     with staying(ready, monkeypatch) as seen:
         until(lambda: seen)
         later(seen, clock, 3600)
+        before = len(seen)
         ruc.confirm(inbox[0].url, "2023200002")
-        until(lambda: ready.invitation is None)
+        # 拒绝会立刻唤醒一次保活。等它报告结果再拨钟，否则那一轮也会用上新时间。
+        until(lambda: ready.invitation is None and len(seen) > before)
+        assert seen[-1] is Status.LOGIN_REQUIRED
         sign_in(ruc, ready.login)
         later(seen, clock, 1500)
         until(lambda: seen[-1] is Status.IDLE)
