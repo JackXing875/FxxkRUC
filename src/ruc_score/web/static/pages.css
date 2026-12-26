@@ -268,7 +268,29 @@ details > :not(summary) { margin: 0 16px 16px; }
 .problem { color: var(--accent); }
 .problem a { text-decoration: underline; text-underline-offset: 4px; }
 
-.phone-address { overflow-wrap: anywhere; }
+.phone-address, .phone-list strong { overflow-wrap: anywhere; }
+.phone-admin .group > div > :empty, .phone-admin .group > div > :has(> :only-child:empty) { display: none; }
+.phone-admin .row { gap: 8px 14px; }
+.phone-admin .row + .hint { margin-top: 4px; }
+.phone-admin .hint + .row, .phone-admin .hint + button, .phone-form, .phone-dialog form { margin-top: 14px; }
+.phone-form { display: grid; gap: 8px; max-width: 620px; }
+.phone-form .fields { grid-template-columns: minmax(0, 1fr) 138px; }
+.pair-code { display: flex; align-items: center; flex-wrap: wrap; gap: 12px 24px; margin: 18px 0; }
+.pair-code img { width: min(216px, 100%); image-rendering: pixelated; }
+.pair-code > div { flex: 1 1 196px; max-width: 300px; }
+.pair-code .hint { margin-top: 6px; }
+.phone-admin .group > div > div:has(.phone-list, h3) { margin-top: 24px; }
+.phone-list { max-width: 620px; margin-top: 6px; }
+.phone-list li { display: flex; flex-wrap: wrap; justify-content: space-between; align-items: center; gap: 6px 24px; border-block-start: 1px solid var(--line); padding: 12px 0; }
+.phone-list li > div { min-width: 0; }
+.phone-list .hint { font-size: 13px; }
+.phone-dialog { width: min(530px, 100vw - 32px); }
+.phone-dialog pre { padding: 12px; white-space: pre-wrap; background: var(--sunk); border-radius: 4px; }
+@media (max-width: 540px) {
+  .phone-form .fields { grid-template-columns: 1fr; }
+  .pair-code img { margin-inline: auto; }
+  .phone-admin button.quiet { min-height: 36px; }
+}
 .gate { max-width: 400px; }
 .gate form + p { margin-top: 20px; }
 .gate .problem:empty { display: none; }

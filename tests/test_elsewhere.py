@@ -91,6 +91,17 @@ def test_page_works_on_the_server(client: FlaskClient, far: Far) -> None:
     ]
 
 
+def test_mobile_admin_verified_before_relay(client: FlaskClient, far: Far, panel: Panel) -> None:
+    path = "/api/mobile/manage"
+    body = {"action": "status"}
+    wrong = HEADERS | {"Origin": "https://other.example.com"}
+    assert client.post(path, json=body, headers=wrong).status_code == 403
+    assert not far.asked
+    assert client.post(path, json=body, headers=HEADERS).status_code == 200
+    assert far.asked == [("POST", path, body)]
+    assert not (panel.config.home / "mobile.json").exists()
+
+
 def test_timetable_and_homework_relay(client: FlaskClient, far: Far, panel: Panel) -> None:
     client.get("/api/timetable?semester=T%2F2&unknown=1")
     client.post("/api/timetable", json={"semester": "T2"}, headers=HEADERS)

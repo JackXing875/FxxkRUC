@@ -171,6 +171,22 @@ def test_from_start_to_end(
         assert computer.do("timetable")["lessons"][0]["place"] == "教二2304"
         assert admin.sh(f"stat -c %a {HOME}/.local/share/ruc-score/data") == "700"
 
+        # 电脑面板通过原 SSH 通道管理服务器上的入口，无需重启或在本地另开一个。
+        path = "mobile/manage"
+        current = computer.do(path, {"action": "status"})
+        enabled = computer.do(
+            path,
+            {
+                "action": "enable",
+                "target": current["target"],
+                "origin": "https://score.example.com",
+            },
+        )
+        assert enabled["listening"] and not (config.home / "mobile.json").exists()
+        assert admin.sh(f"stat -c %a {HOME}/.local/share/ruc-score/data/mobile.json") == "600"
+        disabled = computer.do(path, {"action": "disable", "target": enabled["target"]})
+        assert disabled["target"] == current["target"] and "origin" not in disabled
+
         # 使用托管版自带的 Python 开启入口。下一次服务启动时读取，不另外启动监控。
         mobile = (
             f"runuser -u ruc-score -- {HOME}/.local/share/ruc-score/current/bin/python "

@@ -65,6 +65,17 @@ class Mobile:
         except (OSError, TypeError, AttributeError, ValueError, ConfigError):
             raise ConfigError("手机访问配置损坏或无法读取，手机入口已关闭") from None
 
+    @classmethod
+    def new(cls, url: str, port: int) -> tuple[Mobile, str]:
+        if type(port) is not int or not 1024 <= port <= 65535:
+            raise ConfigError("本机端口请填 1024 到 65535 之间的整数")
+        code = secrets.token_urlsafe(24)
+        return cls(site(url), port, secrets.token_hex(32), digest(code)), code
+
+    def rotate(self) -> tuple[Mobile, str]:
+        code = secrets.token_urlsafe(24)
+        return replace(self, verifier=digest(code)), code
+
     def save(self, home: Path) -> None:
         write_private(home / FILE, json.dumps(asdict(self)).encode())
 
@@ -80,15 +91,24 @@ class Mobile:
 """
 
 
-def _check(item: Mobile) -> None:
+def check_site(item: Mobile, entrance: str = "") -> None:
     # 不发口令，不跟随重定向。匿名请求应当被手机入口明确拒绝。
     try:
         with requests.Session() as http:
             http.trust_env = False
-            response = http.get(item.origin + "/api/state", allow_redirects=False, timeout=10)
-            if response.status_code == 401 and response.json().get("code") == "mobile_auth":
-                click.echo("HTTPS 证书验证通过，未登录的请求已被手机入口拦截。")
-                return
+            with http.get(
+                item.origin + "/api/state", allow_redirects=False, timeout=8, stream=True
+            ) as response:
+                if response.status_code == 401:
+                    if entrance and response.headers.get("X-RUC-Entrance") != entrance:
+                        raise ConfigError("网址没有连到当前面板，请检查 Caddy 转发的端口")
+                    data = bytearray()
+                    for chunk in response.iter_content(4096):
+                        data.extend(chunk)
+                        if len(data) > 4096:
+                            break
+                    if len(data) <= 4096 and json.loads(data).get("code") == "mobile_auth":
+                        return
     except requests.exceptions.SSLError:
         raise ConfigError("HTTPS 证书验证失败，请核对域名和证书") from None
     except (requests.RequestException, ValueError, AttributeError):
@@ -121,7 +141,8 @@ def mobile(action: str, url: str | None, port: int | None, managed: bool) -> Non
     if action != "enable" and (url or port):
         raise click.UsageError("只有 enable 需要网址或端口")
     if action == "check":
-        _check(_required(home))
+        check_site(_required(home))
+        click.echo("HTTPS 证书验证通过，未登录的请求已被手机入口拦截。")
         return
     private_dir(home)
     with file_lock(home / "mobile.lock"):
@@ -130,11 +151,9 @@ def mobile(action: str, url: str | None, port: int | None, managed: bool) -> Non
             click.echo("手机访问已停用。请移除 Caddy 中的站点，重启面板可释放本机端口。")
             return
         if action == "enable":
-            origin = site(url or "")
             if (home / FILE).exists():
                 raise ConfigError("已经配置过手机入口。换口令请用 rotate，换地址请先 disable")
-            code = secrets.token_urlsafe(24)
-            item = Mobile(origin, port or DEFAULT_PORT, secrets.token_hex(32), digest(code))
+            item, code = Mobile.new(url or "", port or DEFAULT_PORT)
         else:
             item = _required(home)
             if action == "caddyfile":
@@ -143,8 +162,7 @@ def mobile(action: str, url: str | None, port: int | None, managed: bool) -> Non
             if action == "status":
                 click.echo(f"已配置 {item.origin}，本机端口 {item.port}。用 check 检查连接。")
                 return
-            code = secrets.token_urlsafe(24)
-            item = replace(item, verifier=digest(code))
+            item, code = item.rotate()
         item.save(home)
         click.echo(f"手机地址 {item.origin}")
         click.echo(f"手机访问口令（只显示这一次） {code}")

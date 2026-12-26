@@ -36,11 +36,11 @@ from ruc_score.remote.place import Place
 from ruc_score.schedule import Schedule
 from ruc_score.traffic import Meter
 from ruc_score.web import view
+from ruc_score.web.mobile_admin import MobileAdmin
 
 if TYPE_CHECKING:
     from ruc_score.desktop.updater import Updater
     from ruc_score.remote.server import Server
-    from ruc_score.web.mobile import MobileGate
 
 HALT_SECONDS = 150
 """停下查分和选课时最多等多久。学校的网站慢的时候，一次查询就要一两分钟。"""
@@ -81,7 +81,7 @@ class Panel:
         self.reminder = Reminder(monitor)
         self.schedule = Schedule(monitor)
         self.token = token
-        self.mobile: MobileGate | None = None
+        self.phones = MobileAdmin(self)
         self.demo = demo
         self.shell = shell
         self.outbox = outbox
@@ -113,6 +113,7 @@ class Panel:
 
     def stop(self, timeout: float = 3) -> None:
         """手上正在做的，最多等它 ``timeout`` 秒。"""
+        self.phones.close()
         if self.server:
             self.server.stop()
         if self.meter:
@@ -169,6 +170,7 @@ class Panel:
         stopped = self._stop_threads(HALT_SECONDS)
         if not stopped or not self.monitor.retire(HALT_SECONDS):
             raise ServerError("正在进行的查分一直没有停下来，过几分钟再试")
+        self.phones.pause()
         self._pending = None
 
     def resume(self, config: Config | None = None) -> None:

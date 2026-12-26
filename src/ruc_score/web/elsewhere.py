@@ -28,6 +28,7 @@ TIMETABLE = "/api/timetable"
 
 RELAYED: dict[tuple[str, str], float] = {
     ("POST", "/api/check"): QUICK,
+    ("POST", "/api/mobile/manage"): QUICK,
     ("POST", "/api/seen"): QUICK,
     ("GET", EXPORT): QUICK,
     ("GET", "/api/export.csv"): QUICK,

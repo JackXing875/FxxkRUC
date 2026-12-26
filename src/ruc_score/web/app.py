@@ -55,6 +55,8 @@ def create_app(panel: Panel, *, mobile: MobileGate | None = None) -> Flask:
         if request.method not in {"GET", "HEAD"} and request.headers.get(HEADER) != "1":
             return _error("请在面板页面里操作", 403)
         if mobile:
+            if panel.away:
+                return _error("面板已搬到服务器，请使用服务器上的入口", 403, "mobile_closed")
             denied = mobile.guard()
             if denied:
                 return denied
@@ -69,6 +71,19 @@ def create_app(panel: Panel, *, mobile: MobileGate | None = None) -> Flask:
         needs_token = request.path.startswith("/api/") and request.path not in _OPEN
         if needs_token and not authorized():
             return _error("请输入访问口令", 401)
+        # 先在电脑上验证，再允许经 SSH 转给托管面板的专用套接字。
+        if request.endpoint == "manage_mobile" and (
+            panel.demo
+            or (not panel.outbox and panel.config.web.host not in LOCAL_HOSTS)
+            or request.remote_addr not in LOCAL_HOSTS
+            or host not in LOCAL_HOSTS
+            or request.headers.get("Origin") not in {None, request.host_url.rstrip("/")}
+            or any(
+                name in request.headers
+                for name in ("Forwarded", "X-Forwarded-For", "X-Forwarded-Host")
+            )
+        ):
+            return _error("请在只对本机开放的电脑面板中管理手机访问", 403)
         return None
 
     @app.before_request
@@ -95,8 +110,11 @@ def create_app(panel: Panel, *, mobile: MobileGate | None = None) -> Flask:
 
     @app.post("/api/auth")
     def auth() -> Response | tuple[Response, int]:
-        given = str(_body().get("token", ""))
+        body = _body()
+        given = str(body.get("token", ""))
         if mobile:
+            if "pair" in body:
+                return mobile.login(str(body["pair"]), pair=True)
             return mobile.login(given)
         if not panel.token or not secrets.compare_digest(given.encode(), panel.token.encode()):
             wait_a_moment()
@@ -111,6 +129,10 @@ def create_app(panel: Panel, *, mobile: MobileGate | None = None) -> Flask:
             secure=request.is_secure,
         )
         return response
+
+    @app.post("/api/mobile/manage")
+    def manage_mobile() -> Response:
+        return jsonify(panel.phones.manage(_body()))
 
     @app.post("/api/mobile/logout")
     def end_mobile() -> Response | tuple[Response, int]:
@@ -128,8 +150,8 @@ def create_app(panel: Panel, *, mobile: MobileGate | None = None) -> Flask:
             # 不能因为手机在看，就把桌面通知也当作已送达。
             return jsonify(mobile.view(panel.view(collect=False), managed=panel.outbox is not None))
         data = panel.view()
-        if panel.mobile:
-            data["mobile_origin"] = panel.mobile.origin()
+        if not panel.away and (origin := panel.phones.origin()):
+            data["mobile_origin"] = origin
         return jsonify(data)
 
     @app.post("/api/check")

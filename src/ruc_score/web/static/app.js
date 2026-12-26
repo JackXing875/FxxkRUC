@@ -26,6 +26,7 @@ let view;
 let update;
 let timer;
 let checkedBefore;
+let pairing = false;
 
 const actions = {
   get mobile() { return narrow.matches && !document.documentElement.classList.contains('app'); },
@@ -69,13 +70,17 @@ upgrade.addEventListener('click', busy(actions.update));
 // ---- 数据 ----
 
 async function refresh() {
+  if (pairing) return;
   clearTimeout(timer);
   const before = state;
   try {
-    state = await api('state');
+    const next = await api('state');
+    if (pairing) return;
+    state = next;
     loadedAt = Date.now() / 1000;
     offline.hidden = true;
   } catch (error) {
+    if (pairing) return;
     if (before?.mobile && (error.status === 401 || error.code === 'mobile_closed')) {
       // 清除成绩、打开的对话框和未提交的表单，再显示新的访问口令页。
       document.body.replaceChildren();
@@ -204,7 +209,7 @@ function askToken(remote) {
   main.className = 'gate';
   main.replaceChildren(
     h('h1', null, remote ? '访问我的面板' : '输入访问口令'),
-    remote ? h('p', null, '请输入开启手机访问时生成的口令。这里无需填写教务系统密码。') :
+    remote ? h('p', null, '在电脑「设置 → 手机访问」生成二维码，用手机相机扫码。也可以在这里输入独立的手机口令。') :
       h('p', null, '口令在启动面板时的日志里，也在那台机器的 ', h('span', null, '~/.ruc-score/web-token'), ' 里；自己设过的，就是 config.toml 里写的那个。'),
     form,
     remote && h('p', null, '只在自己的设备上使用。用完后可在「设置」里退出此设备。'),
@@ -212,7 +217,56 @@ function askToken(remote) {
   input.focus();
 }
 
+// 相机打开的配对链接只在片段中带一次性凭据。先从地址栏移除，确认以后才提交。
+function offerPairing() {
+  if (!location.hash.startsWith('#/pair/')) return false;
+  let ticket = location.hash.slice('#/pair/'.length);
+  history.replaceState(null, '', '/');
+  clearTimeout(timer);
+  pairing = true;
+  state = undefined;
+  update = undefined;
+  corner.hidden = offline.hidden = true;
+  main.className = 'gate';
+  const problem = h('p', { class: 'problem', role: 'alert' });
+  const leave = () => {
+    ticket = '';
+    pairing = false;
+    navigate();
+    refresh();
+  };
+  const cancel = h('button', { onclick: leave }, '取消');
+  const accept = h('button', { class: 'primary', onclick: busy(async () => {
+    cancel.disabled = true;
+    tell(problem, '');
+    try {
+      await api('auth', { method: 'POST', body: { pair: ticket } });
+      leave();
+    } catch (error) {
+      if (error.code === 'pair_expired') expired();
+      tell(problem, error.message);
+      cancel.disabled = false;
+    }
+  }) }, '配对此设备');
+  function expired() {
+    ticket = '';
+    accept.hidden = true;
+    tell(cancel, '返回登录');
+    tell(problem, '链接无效，请在电脑上重新生成二维码。');
+  }
+  main.replaceChildren(
+    h('h1', null, '连接我的面板'),
+    h('p', { class: 'phone-address' }, location.host),
+    h('p', null, '确认后，这台设备就能查看成绩和课表、编辑作业并操作选课。请只扫描自己电脑上生成的二维码。'),
+    h('div', { class: 'row' }, accept, cancel, problem),
+  );
+  if (location.protocol !== 'https:' || !/^[\w-]{43}$/.test(ticket)) expired();
+  return true;
+}
+
 window.addEventListener('hashchange', () => {
+  if (offerPairing()) return;
+  pairing = false;
   navigate();
   if (document.activeElement === document.body) main.focus({ preventScroll: true }); // 点的链接跟着旧页面一起没了
   if (!state) refresh();
@@ -221,8 +275,10 @@ narrow.addEventListener('change', () => {
   if (state && view === overview) draw();
 });
 window.addEventListener('pageshow', (event) => {
-  if (event.persisted && state?.mobile) location.reload();
+  if (event.persisted && (pairing || state?.mobile)) location.reload();
 });
 document.addEventListener('visibilitychange', () => document.hidden || refresh());
-navigate();
-refresh();
+if (!offerPairing()) {
+  navigate();
+  refresh();
+}
