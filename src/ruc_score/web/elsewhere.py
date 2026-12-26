@@ -65,6 +65,7 @@ HERE = (
     "/api/campus",
     "/api/doctor",
     "/api/mobile/logout",
+    "/api/mobile/https",  # 临时管理员凭据不转给托管面板
     "/api/panel",
     "/api/quit",
     "/api/server",

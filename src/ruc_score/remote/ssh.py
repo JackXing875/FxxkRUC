@@ -180,15 +180,21 @@ class Connection:
     def closed(self) -> bool:
         return self._raw.is_closed()
 
+    @property
+    def peer(self) -> str:
+        """核对域名时只信任本条已认证的 SSH 连接实际连到的地址。"""
+        return str(self._raw.get_extra_info("peername")[0])
+
     def run(
         self,
         *command: str,
         data: bytes = b"",
         timeout: float = 60,
         on_line: Callable[[str], None] | None = None,
+        decision: tuple[str, Callable[[], bool]] | None = None,
     ) -> Done:
         """运行一条命令，等它结束。``on_line`` 每收到一行输出就调用一次。"""
-        job = _run(self._raw, shlex.join(command), data, on_line)
+        job = _run(self._raw, shlex.join(command), data, on_line, decision)
         return _wait(job, timeout, self.address, late="服务器太久没有回应，先不等了")
 
     def close(self) -> None:
@@ -288,23 +294,34 @@ async def _run(
     command: str,
     data: bytes,
     on_line: Callable[[str], None] | None,
+    decision: tuple[str, Callable[[], bool]] | None = None,
 ) -> Done:
     started = await raw.create_process(command, encoding=None)
     process = cast("asyncssh.SSHClientProcess[bytes]", started)
     try:
         with contextlib.suppress(BrokenPipeError):  # 命令没有读完就结束了，看它怎么说
             process.stdin.write(data)
-            process.stdin.write_eof()
+            if not decision:
+                process.stdin.write_eof()
 
         async def read_output() -> bytes:
             output, told = bytearray(), 0
+            answered = False
             while piece := await process.stdout.read(65536):
                 output += piece
                 if len(output) > LIMIT:
                     raise asyncssh.ConnectionLost("输出太长了")
-                while on_line and (end := output.find(b"\n", told)) >= 0:
-                    on_line(output[told:end].decode("utf-8", "replace"))
+                while (on_line or decision) and (end := output.find(b"\n", told)) >= 0:
+                    line = output[told:end].decode("utf-8", "replace")
                     told = end + 1
+                    if on_line:
+                        on_line(line)
+                    if decision and not answered and line == decision[0]:
+                        # 验证要经过另一条 SSH 通道，不能堵住事件循环。
+                        answered = True
+                        accepted = await asyncio.to_thread(decision[1])
+                        process.stdin.write(b"commit\n" if accepted else b"rollback\n")
+                        process.stdin.write_eof()
             return bytes(output)
 
         async def read_errors() -> str:

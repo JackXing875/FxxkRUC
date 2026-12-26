@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import logging
-from threading import Lock
+from threading import Lock, Timer
 from typing import TYPE_CHECKING, Any
 
 from ruc_score.errors import ConfigError
@@ -25,6 +25,8 @@ class MobileAdmin:
         self._gate: MobileGate | None = None
         self._server: Any = None
         self._closed = False
+        self._certificate: dict[str, Any] | None = None
+        self._pending: Timer | None = None
 
     def origin(self) -> str:
         gate = self._gate
@@ -55,7 +57,20 @@ class MobileAdmin:
             raise ConfigError(f"无法监听本机端口 {item.port}，请检查是否已被占用") from None
         self._gate = gate
 
+    def _finish(self) -> None:
+        if self._pending:
+            self._pending.cancel()
+            self._pending = None
+
+    def _expire(self, target: str) -> None:
+        # 电脑和服务器同时掉线时，也收回本次临时开启的手机入口。
+        with self._lock, file_lock(self.home / "mobile.lock"):
+            if self._pending and self._target(Mobile.load(self.home)) == target:
+                self._apply("disable", {"target": target})
+
     def _stop(self) -> None:
+        self._finish()
+        self._certificate = None
         if self._gate:
             self._gate.close()
         if self._server:
@@ -92,11 +107,16 @@ class MobileAdmin:
                         raise ConfigError("请先启动手机入口")
                     if body.get("target") != self._target(item):
                         raise ConfigError("手机入口已变更，请刷新")
-                check_site(item, gate.entrance)
+                    self._certificate = None
+                info = check_site(item, gate.entrance)
                 with self._lock, file_lock(self.home / "mobile.lock"):
                     if gate is not self._gate or item != Mobile.load(self.home):
                         raise ConfigError("手机入口已变更，请刷新")
-                    return self._apply(action, body)
+                    self._certificate = info
+                    result = self._apply(action, body)
+                    if action == "pair":
+                        self._finish()
+                    return result
             with self._lock, file_lock(self.home / "mobile.lock"):
                 return self._apply(action, body)
         except OSError:
@@ -120,7 +140,9 @@ class MobileAdmin:
             delete(self.home / FILE)
             self._stop()
             item = None
-        elif action == "enable":
+        elif action in {"enable", "provision"}:
+            if action == "provision" and not self.panel.outbox:
+                raise ConfigError("临时入口只用于服务器部署")
             if item:
                 raise ConfigError("已有手机入口，更换地址或端口请先关闭")
             # 桌面默认只扫码，确实要手动登录时才另外生成并显示口令。
@@ -131,10 +153,16 @@ class MobileAdmin:
             except Exception:
                 self._stop()
                 raise
+            if action == "provision":
+                self._pending = Timer(420, self._expire, (self._target(item),))
+                self._pending.daemon = True
+                self._pending.start()
         elif item and action == "start":
             self._listen(item)
         elif item and action == "config":
             extra["caddyfile"] = item.caddyfile()
+            if self._gate:
+                extra["entrance"] = self._gate.entrance
         elif item and action == "rotate":
             item, extra["code"] = item.rotate()
             item.save(self.home)
@@ -145,7 +173,9 @@ class MobileAdmin:
             return result
         live = bool(self.origin())
         if self._gate and live:
-            if action in {"enable", "start", "config", "rotate", "check"}:
+            if self._certificate:
+                result["certificate"] = self._certificate
+            if action in {"enable", "provision", "start", "config", "rotate", "check"}:
                 action = "status"
             result.update(self._gate.manage(action, body))
         return dict(result, origin=item.origin, port=item.port, listening=live)

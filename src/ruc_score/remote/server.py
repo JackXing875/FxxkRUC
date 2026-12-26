@@ -26,6 +26,7 @@ from ruc_score.monitor import Result, Status, nap
 from ruc_score.notify import Message
 from ruc_score.notify.desktop import Desktop
 from ruc_score.remote import carry, deploy
+from ruc_score.remote.https import HTTPS
 from ruc_score.remote.link import Link, NotRunning, Reply
 from ruc_score.remote.place import Phase, Place, forget
 from ruc_score.remote.setup_job import Setup
@@ -122,6 +123,7 @@ class Server:
         self.place = Place.load(self._home)
         """``None`` 就是一直在这台电脑上运行。"""
         self.setup: Setup | None = None
+        self.https = HTTPS(self)
         self.link: LinkState = "connecting"
         self.problem = ""
         self.doing = ""
@@ -272,6 +274,22 @@ class Server:
             self.nudge()
         return reply
 
+    def configure_https(self, body: dict[str, Any]) -> dict[str, Any]:
+        with self._changing:
+            if body.get("action") == "progress":
+                return {"running": self.https.busy, "note": self.https.note}
+            if self.https.busy:
+                raise ServerError("正在检测或部署 HTTPS，请等待完成")
+            place, link = self.place, self._link
+            if not place or not link or not self.reachable:
+                raise ServerError("请先连接当前托管服务器")
+            self.https.busy = True
+            self.https.note = "正在读取手机入口"
+        try:
+            return self.https.request(place, link, body)
+        finally:
+            self.https.busy = False
+
     def check_soon(self) -> None:
         """在图标上点了「立即检查」。"""
         try:
@@ -350,6 +368,8 @@ class Server:
     def _clicked(self, *expected: Phase) -> Iterator[Place]:
         """给出现在的打算，由本人点的改掉它。已经不是页面上那时的情况了，就不改。"""
         with self._changing:
+            if self.https.busy:
+                raise ServerError("请等 HTTPS 部署结束后再搬迁")
             if self.place is None or self.place.phase not in expected:
                 raise ServerError(CHANGED)
             yield self.place

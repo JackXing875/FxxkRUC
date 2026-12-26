@@ -102,6 +102,34 @@ def test_mobile_admin_verified_before_relay(client: FlaskClient, far: Far, panel
     assert not (panel.config.home / "mobile.json").exists()
 
 
+def test_https_credentials_never_relayed(client: FlaskClient, far: Far, panel: Panel) -> None:
+    path = "/api/mobile/https"
+    body = {"action": "deploy", "password": "only-for-ssh"}
+    assert (
+        client.post(
+            path, json=body, headers=HEADERS | {"Origin": "https://other.example"}
+        ).status_code
+        == 403
+    )
+    assert (
+        client.post(
+            path, json=body, headers=HEADERS, environ_overrides={"REMOTE_ADDR": "192.0.2.1"}
+        ).status_code
+        == 403
+    )
+    assert client.post(path, json=body, headers=HEADERS).status_code == 400
+    assert not far.asked
+    assert panel.server
+    panel.server.https.busy = True
+    assert client.post(path, json={"action": "progress"}, headers=HEADERS).json["running"]
+    assert (
+        client.post("/api/mobile/manage", json={"action": "disable"}, headers=HEADERS).status_code
+        == 409
+    )
+    assert client.post("/api/server/back", json={}, headers=HEADERS).status_code == 400
+    assert not far.asked
+
+
 def test_timetable_and_homework_relay(client: FlaskClient, far: Far, panel: Panel) -> None:
     client.get("/api/timetable?semester=T%2F2&unknown=1")
     client.post("/api/timetable", json={"semester": "T2"}, headers=HEADERS)

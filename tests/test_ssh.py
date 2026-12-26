@@ -98,6 +98,10 @@ async def _obey(process: asyncssh.SSHServerProcess[bytes]) -> None:
     if command == "fail":
         process.stdout.write("一行输出\n\n".encode())
         process.stderr.write("警告\n磁盘满了\n".encode())
+    if command == "ask":
+        assert await process.stdin.readline() == b"plan\n"
+        process.stdout.write(b"wait\nconfirm\n")
+        process.stdout.write(await process.stdin.readline())
     if command == "count":
         for piece in ("一\n二", "\n三\n", "没有换行"):
             process.stdout.write(piece.encode())
@@ -302,6 +306,21 @@ def test_bytes_go_through_unchanged(connection: Connection) -> None:
 def test_failure_has_a_reason(connection: Connection) -> None:
     done = connection.run("fail")
     assert (done.code, done.ok, done.reason) == (3, False, "磁盘满了")
+
+
+@pytest.mark.parametrize("accept", [True, False])
+def test_decision_can_use_another_channel(connection: Connection, accept: bool) -> None:
+    def verify() -> bool:
+        assert connection.run("cat", data=b"another", timeout=3).raw == b"another"
+        return accept
+
+    assert connection.peer == "127.0.0.1"
+    done = connection.run("ask", data=b"plan\n", decision=("confirm", verify), timeout=6)
+    assert done.ok and done.output.splitlines() == [
+        "wait",
+        "confirm",
+        "commit" if accept else "rollback",
+    ]
 
 
 def test_tells_line_by_line(connection: Connection) -> None:

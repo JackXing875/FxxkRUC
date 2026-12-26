@@ -1,6 +1,8 @@
 // 管理请求单独发送，不进入通用设置、草稿或 /api/state。搬到服务器后走原来的 SSH 通道。
 import { api, busy, confirm, group, h, slot, tell, toast, when } from '../dom.js';
 
+import { certificate, deploy } from './https.js';
+
 const hint = (...parts) => h('p', { class: 'hint' }, parts);
 const row = (...parts) => h('div', { class: 'row' }, parts);
 const button = (title, click, style = '') => h('button', { type: 'button', class: style, onclick: busy(click) }, title);
@@ -18,7 +20,7 @@ export default function mobileAccess(root) {
     place = next;
     const panel = h('div');
     box.replaceChildren(panel);
-    if (place === 'here' || place === 'there') manage(panel, place === 'there');
+    if (place === 'here' || place === 'there') manage(panel, place === 'there' ? server.host : '');
     else {
       const message = place === 'demo' ? '演示模式不启用手机入口。' :
         place === 'offline' ? '等电脑重新连上服务器，就能管理手机访问。' : '搬迁结束后可以管理手机访问。';
@@ -30,13 +32,15 @@ export default function mobileAccess(root) {
 function manage(panel, remote) {
   const title = h('div');
   const setup = slot(title);
+  const identity = h('div');
+  const showCertificate = slot(identity);
   const pairing = h('div');
   const devices = h('div');
   const list = slot(devices);
   const notice = h('p', { role: 'status', class: 'problem' });
   const tools = h('div');
   const options = slot(tools);
-  panel.append(group('手机访问', title, notice, pairing, devices, tools));
+  panel.append(group('手机访问', title, identity, notice, pairing, devices, tools));
 
   let target, pending, timer, countdown;
   let working = false;
@@ -67,13 +71,21 @@ function manage(panel, remote) {
       tell(notice, '正在检查 HTTPS 证书和面板连接…');
     }
     try {
-      const data = await api('mobile/manage', { method: 'POST', body: { action, target, ...fields } });
+      const data = action === 'deploy'
+        ? await deploy(remote, { target, origin: fields.origin, port: fields.port }, fields.live)
+        : await api('mobile/manage', { method: 'POST', body: { action, target, ...fields } });
+      if (!data) return;
       if (seq !== revision || !panel.isConnected) return;
       if (!data.target) throw new Error('请先把运行面板的程序更新到支持手机配对的版本。');
       if (action !== 'status' || target !== data.target || notice.className === 'problem') tell(notice, '');
       target = data.target;
       draw(data);
       if (probe) tell(notice, 'HTTPS 证书有效，已连到当前面板，未登录访问会被拦截。');
+      if (action === 'deploy') {
+        notice.className = 'hint';
+        tell(notice, 'HTTPS 已部署并通过验证，请用手机相机扫码。');
+        pairing.scrollIntoView({ block: 'center' });
+      }
       if (action === 'config' && data.caddyfile) showSecret('Caddy 站点配置', data.caddyfile,
         '包含代理密钥。请将整段保存为 Caddyfile.mobile，按部署说明安装并重载 Caddy。不要分享或截图。');
       if (action === 'rotate' && data.code) showSecret('新的手机访问口令', data.code,
@@ -82,6 +94,7 @@ function manage(panel, remote) {
       if (action === 'revoke') toast('已退出这台设备');
     } catch (error) {
       if (seq !== revision || !panel.isConnected) return;
+      if (probe) showCertificate(null, () => hint('证书及代理状态待核对'));
       notice.className = 'problem';
       tell(notice, error.message);
       if (!target) setup('error', () => row(button('重新读取', refresh), guide()));
@@ -95,18 +108,22 @@ function manage(panel, remote) {
 
   function draw(data) {
     const { origin, listening, broken, port } = data;
+    showCertificate([data.certificate, listening], () => listening &&
+      (certificate(data.certificate) || hint('证书尚未验证。点「检查连接」查看签发者和有效期。')));
     const disable = async () => {
       if (await confirm('关闭手机访问', ['所有手机会退出，旧口令和二维码失效。查分、作业提醒和教务系统登录不受影响。', '请同时移除 Caddy 中的站点。'], '关闭入口')) await run('disable');
     };
     setup([target, origin, listening, broken, port], () => {
       if (broken) return [hint('手机配置损坏，请清除后重新开启。'), button('清除手机配置', disable)];
-      if (!origin) return setupForm(port, remote, run);
+      if (!origin) return setupForm(port, !!remote, run);
       return [
         row(h('strong', { class: 'phone-address' }, origin),
           h('span', { class: 'badge' }, listening ? '端口已就绪' : '未启动')),
-        hint(`${remote ? '服务器' : '此电脑'} · 仅本机端口 ${port}。首次使用请先部署 Caddy 配置，再检查连接。 `, guide()),
+        hint(`${remote ? '服务器' : '此电脑'} · 仅本机端口 ${port}。${remote ? '可通过 SSH 部署 HTTPS，也可手动配置。' : '首次使用请先部署 Caddy 配置，再检查连接。'} `, guide()),
         row(listening ? button('生成配对码', () => run('pair'), 'primary') : button('启动入口', () => run('start'), 'primary'),
-          listening && button('检查连接', () => run('check')), button('查看 Caddy 配置', () => run('config'))),
+          listening && button('检查连接', () => run('check')),
+          remote && listening && button('部署 HTTPS', () => run('deploy', { origin, port, live: true })),
+          button('查看 Caddy 配置', () => run('config'))),
       ];
     });
     if (pending && pending !== data.pending) {
@@ -160,18 +177,23 @@ function manage(panel, remote) {
 function setupForm(port, remote, run) {
   const host = h('input', { required: true, placeholder: 'score.example.com', autocomplete: 'off', autocapitalize: 'off', spellcheck: 'false' });
   const local = h('input', { type: 'number', required: true, min: 1024, max: 65535, value: port });
+  const address = () => {
+    const site = host.value.trim();
+    return { origin: site.includes('://') ? site : `https://${site}`, port: local.valueAsNumber };
+  };
   const form = h('form', { class: 'phone-form', hidden: true },
     h('div', { class: 'fields' }, h('label', null, h('span', null, 'HTTPS 域名'), host), h('label', null, h('span', null, '本机端口'), local)),
     hint('使用自己的专用域名。端口只供同一台机器上的 Caddy 连接，请勿开放到公网。'),
-    row(h('button', { class: 'primary' }, '开启入口'), button('取消', () => {
+    row(h('button', { class: 'primary' }, remote ? '检测并部署 HTTPS' : '开启入口'),
+      remote && button('仅开启入口', () => form.reportValidity() && run('enable', address())),
+      button('取消', () => {
       form.hidden = true;
       open.hidden = false;
       open.focus();
     })));
   form.addEventListener('submit', (event) => {
     event.preventDefault();
-    const site = host.value.trim();
-    run('enable', { origin: site.includes('://') ? site : `https://${site}`, port: local.valueAsNumber });
+    run(remote ? 'deploy' : 'enable', address());
   });
   const open = button('配置手机访问', () => {
     open.hidden = true;

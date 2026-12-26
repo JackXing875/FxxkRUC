@@ -156,6 +156,7 @@ def test_mobile_session_does_not_grant_admin_access(
         "quit",
         "server",
         "server/look",
+        "mobile/https",
         "server/back",
         "app/show",
         "app/update",
@@ -434,6 +435,34 @@ def test_existing_config_can_be_started_and_repaired(
         assert damaged["broken"]
         admin.manage({"action": "disable", "target": damaged["target"]})
         assert not path.exists()
+    finally:
+        admin.close()
+
+
+@pytest.mark.parametrize("paired", [True, False])
+def test_provisional_listener_after_timeout(
+    config: Config, monkeypatch: pytest.MonkeyPatch, paired: bool
+) -> None:
+    panel = Panel(Monitor(config), outbox=Outbox("test-deploy"))
+    admin = panel.phones
+    with socket.socket() as sock:
+        sock.bind(("127.0.0.1", 0))
+        port = sock.getsockname()[1]
+    target = admin.manage({"action": "status"})["target"]
+    try:
+        ready = admin.manage(
+            {"action": "provision", "target": target, "origin": SITE, "port": port}
+        )
+        assert ready["listening"] and admin._pending
+        if paired:
+            info = {"issuer": "Testing", "checked": 100, "expires": 300}
+            monkeypatch.setattr(mobile_admin, "check_site", lambda *args: info)
+            answer = admin.manage({"action": "pair", "target": ready["target"]})
+            assert answer["qr"] and answer["certificate"] == info
+            assert admin.manage({"action": "status"})["certificate"] == info
+        admin._expire(ready["target"])
+        assert bool(Mobile.load(config.home)) == paired
+        assert bool(admin.origin()) == paired
     finally:
         admin.close()
 

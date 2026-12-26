@@ -17,6 +17,7 @@ import contextlib
 import io
 import os
 import re
+import socket
 import tarfile
 import time
 from collections.abc import Callable, Iterator
@@ -26,6 +27,7 @@ from typing import Any
 
 import asyncssh
 import pytest
+import requests
 
 from conftest import sign_in
 from fake_center import section
@@ -35,7 +37,7 @@ from ruc_score.errors import ServerError
 from ruc_score.login import LoginService
 from ruc_score.models import CHINA
 from ruc_score.monitor import Monitor
-from ruc_score.remote import deploy, ssh
+from ruc_score.remote import deploy, https, ssh
 from ruc_score.remote.ssh import Address, Connection, Key
 from ruc_score.web.app import create_app
 from ruc_score.web.panel import Panel
@@ -136,8 +138,84 @@ def until(condition: Callable[[], Any], timeout: float) -> None:
         time.sleep(0.3)
 
 
+def _check_local_caddy(
+    admin: Admin, computer: Computer, target: str, monkeypatch: pytest.MonkeyPatch, tmp: Path
+) -> None:
+    """仅限 GitHub 的一次性本机虚拟机。绑定回环高端口，签发临时内网证书，拒绝提交以验证回滚。"""
+    if (
+        os.environ.get("GITHUB_ACTIONS") != "true"
+        or os.environ.get("RUNNER_ENVIRONMENT") != "github-hosted"
+        or admin.connection.address.host != "127.0.0.1"
+    ):
+        return
+    admin.sh(
+        "test ! -e /etc/ruc-score-caddy && test ! -e /etc/systemd/system/ruc-score-caddy.service"
+    )
+    config = computer.do("mobile/manage", {"action": "config", "target": target})
+    with socket.socket() as bank:
+        bank.bind(("127.0.0.1", 0))
+        port = bank.getsockname()[1]
+    origin = f"https://127.0.0.1:{port}"
+    snippet = config["caddyfile"].replace(
+        "https://score.example.com {", origin + " {\n    bind 127.0.0.1\n    tls internal"
+    )
+    snippet = snippet.replace(
+        "header_up X-RUC-Gateway",
+        "header_up Host score.example.com\n        header_up X-RUC-Gateway",
+    )
+    assert "bind 127.0.0.1" in snippet and "tls internal" in snippet
+    plan = {
+        "live": True,
+        "port": 18765,
+        "domain": "score.example.com",
+        "peer": "127.0.0.1",
+        "config": snippet,
+        "mode": "dedicated",
+    }
+    # 仅替换公网 DNS 检查、禁用自动信任和 HTTP 重定向。仍用生产的安装、验证和回滚程序。
+    source = Path(https.host.__file__).read_text(encoding="utf8")
+    source = source.replace(
+        'records, matched = addresses(domain, plan["peer"])', "records, matched = [], True"
+    )
+    source = source.replace(
+        r"persist_config off\n",
+        r"persist_config off\n    skip_install_trust\n    auto_https disable_redirects\n",
+    )
+    assert "skip_install_trust" in source
+    (tmp / "caddy_host.py").write_text(source, encoding="utf8")
+    ca = "/var/lib/ruc-score-caddy/caddy/pki/authorities/local/root.crt"
+    cert = tmp / "ca.pem"
+    received = []
+
+    def reject() -> bool:
+        for _ in range(30):
+            try:
+                pem = admin.sh(f"if test -f {ca}; then cat {ca}; fi")
+                if pem:
+                    cert.write_text(pem + "\n", encoding="ascii")
+                    with requests.Session() as http:
+                        http.trust_env = False
+                        reply = http.get(origin + "/api/state", verify=str(cert), timeout=2)
+                        if reply.status_code == 401:
+                            received.append(reply.headers.get("X-RUC-Entrance"))
+                            break
+            except requests.RequestException:
+                pass
+            time.sleep(0.5)
+        return False
+
+    with monkeypatch.context() as patch:
+        patch.setattr(https, "files", lambda _: tmp)
+        with pytest.raises(ServerError, match="已回滚"):
+            https.execute(admin.connection, plan, verify=reject)
+    assert received == [config["entrance"]], "没有从临时 HTTPS 站点收到面板认证提示"
+    admin.sh(
+        "test ! -e /etc/ruc-score-caddy && test ! -e /etc/systemd/system/ruc-score-caddy.service"
+    )
+
+
 def test_from_start_to_end(
-    admin: Admin, ruc: FakeRuc, config: Config, monkeypatch: pytest.MonkeyPatch
+    admin: Admin, ruc: FakeRuc, config: Config, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
     ruc.rows = [course("数据结构", "92", jd=4.0), course("操作系统"), summary()]
     ruc.center.rows["12"] = [section("史学概论"), section("目录学")]
@@ -174,6 +252,18 @@ def test_from_start_to_end(
         # 电脑面板通过原 SSH 通道管理服务器上的入口，无需重启或在本地另开一个。
         path = "mobile/manage"
         current = computer.do(path, {"action": "status"})
+        # 通过已经建立的专用 SSH 连接读取真实 Linux 监听表；保留域名不签发公网证书。
+        inspection = computer.do(
+            "mobile/https",
+            {
+                "action": "inspect",
+                "target": current["target"],
+                "origin": "https://mobile.invalid",
+                "port": 18765,
+            },
+        )
+        assert "80" in inspection["ports"] and "443" in inspection["ports"]
+        assert not inspection["matched"] and inspection["problems"]
         enabled = computer.do(
             path,
             {
@@ -184,6 +274,7 @@ def test_from_start_to_end(
         )
         assert enabled["listening"] and not (config.home / "mobile.json").exists()
         assert admin.sh(f"stat -c %a {HOME}/.local/share/ruc-score/data/mobile.json") == "600"
+        _check_local_caddy(admin, computer, enabled["target"], monkeypatch, tmp_path)
         disabled = computer.do(path, {"action": "disable", "target": enabled["target"]})
         assert disabled["target"] == current["target"] and "origin" not in disabled
 

@@ -7,8 +7,11 @@ import json
 import os
 import re
 import secrets
+import ssl
+import time
 from dataclasses import asdict, dataclass, replace
 from pathlib import Path
+from typing import Any
 
 import click
 import requests
@@ -91,7 +94,21 @@ class Mobile:
 """
 
 
-def check_site(item: Mobile, entrance: str = "") -> None:
+def certificate(response: requests.Response) -> dict[str, Any]:
+    """只读取本次已由 requests 验证的 TLS 连接，不访问磁盘上的服务器私钥。"""
+    connection = getattr(response.raw, "connection", None)
+    sock = getattr(connection, "sock", None)
+    if not sock or not (cert := sock.getpeercert()):
+        return {}
+    names = dict(pair for group in cert["issuer"] for pair in group)
+    return {
+        "issuer": names.get("commonName") or names.get("organizationName", ""),
+        "expires": int(ssl.cert_time_to_seconds(cert["notAfter"])),
+        "checked": int(time.time()),
+    }
+
+
+def check_site(item: Mobile, entrance: str = "") -> dict[str, Any]:
     # 不发口令，不跟随重定向。匿名请求应当被手机入口明确拒绝。
     try:
         with requests.Session() as http:
@@ -102,13 +119,14 @@ def check_site(item: Mobile, entrance: str = "") -> None:
                 if response.status_code == 401:
                     if entrance and response.headers.get("X-RUC-Entrance") != entrance:
                         raise ConfigError("网址没有连到当前面板，请检查 Caddy 转发的端口")
+                    info = certificate(response)
                     data = bytearray()
                     for chunk in response.iter_content(4096):
                         data.extend(chunk)
                         if len(data) > 4096:
                             break
                     if len(data) <= 4096 and json.loads(data).get("code") == "mobile_auth":
-                        return
+                        return info
     except requests.exceptions.SSLError:
         raise ConfigError("HTTPS 证书验证失败，请核对域名和证书") from None
     except (requests.RequestException, ValueError, AttributeError):

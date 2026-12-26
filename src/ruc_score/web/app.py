@@ -72,7 +72,7 @@ def create_app(panel: Panel, *, mobile: MobileGate | None = None) -> Flask:
         if needs_token and not authorized():
             return _error("请输入访问口令", 401)
         # 先在电脑上验证，再允许经 SSH 转给托管面板的专用套接字。
-        if request.endpoint == "manage_mobile" and (
+        if request.endpoint in {"manage_mobile", "configure_https"} and (
             panel.demo
             or (not panel.outbox and panel.config.web.host not in LOCAL_HOSTS)
             or request.remote_addr not in LOCAL_HOSTS
@@ -84,6 +84,13 @@ def create_app(panel: Panel, *, mobile: MobileGate | None = None) -> Flask:
             )
         ):
             return _error("请在只对本机开放的电脑面板中管理手机访问", 403)
+        if (
+            request.endpoint == "manage_mobile"
+            and panel.server
+            and panel.server.https.busy
+            and _body().get("action") != "status"
+        ):
+            return _error("请等待 HTTPS 部署结束后再修改手机入口", 409)
         return None
 
     @app.before_request
@@ -129,6 +136,12 @@ def create_app(panel: Panel, *, mobile: MobileGate | None = None) -> Flask:
             secure=request.is_secure,
         )
         return response
+
+    @app.post("/api/mobile/https")
+    def configure_https() -> Response | tuple[Response, int]:
+        if panel.outbox or not panel.server or not panel.away:
+            return _error("仅可从电脑管理当前托管服务器的 HTTPS", 403)
+        return jsonify(panel.server.configure_https(_body()))
 
     @app.post("/api/mobile/manage")
     def manage_mobile() -> Response:
