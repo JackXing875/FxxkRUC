@@ -33,6 +33,8 @@ ruff format .
 mypy
 ```
 
+修改课表或手机总览时，用 Node.js 22.7 及以上版本运行 `node --test tests/agenda.test.mjs`。测试只用内置模块和虚构数据。
+
 改了行为就加上测试，改了用法就同步修改文档。[tests/test_docs.py](tests/test_docs.py) 会检查文档里的命令、链接和配置样例还对不对得上。
 
 改了 `src/ruc_score/remote/` 里的安装、搬家和更新，还要在真的 Linux 服务器上走一遍，用法写在 [tests/test_server_live.py](tests/test_server_live.py) 开头。没有服务器也没关系，推送以后 CI 会跑。

@@ -1,0 +1,69 @@
+/* 手机总览。出分、掉线或需要重新登录时，先让人看到消息。 */
+@media (max-width: 720px) {
+  html:not(.app) .view-overview { padding-top: 20px; }
+  .agenda { overflow-wrap: anywhere; margin-block: 24px 4px; padding-top: 18px; border-top: 1px solid var(--line); }
+  .agenda.first { order: -1; margin: 0 0 22px; padding: 0 0 18px; border: 0; border-bottom: 1px solid var(--line); }
+  .top:has(.agenda.first) .headline h1 { font-size: 19px; }
+  .top:has(.agenda.first) .headline { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 0 12px; }
+  .top:has(.agenda.first) .headline .row { grid-area: 1 / 2 / span 2; align-self: center; margin: 0; }
+  .top:has(.agenda.first) #check { padding-inline: 12px; }
+  .top:has(.agenda.first) .headline .clause { max-width: 100%; }
+  .agenda header, .agenda .heading { display: flex; align-items: center; gap: 10px; min-height: 44px; margin: 0; }
+  .agenda h2 { font-size: 18px; }
+  .agenda header, .agenda h2 span { color: var(--ink-2); font-size: 13px; font-weight: 400; }
+  .agenda header h2 { color: var(--ink); }
+  .agenda > div:first-child h2 { font-size: 22px; }
+  .agenda h2 span { margin-left: 8px; font-size: 15px; }
+  .agenda header a, .agenda header button, .agenda .heading button:last-child { margin-left: auto; }
+  .agenda .heading { justify-content: flex-start; gap: 6px; }
+  .agenda header a, .agenda button.quiet {
+    display: inline-flex; align-items: center; gap: 5px; min-height: 44px; padding: 0 3px; font-size: 14px;
+  }
+  .agenda button.quiet::after { content: none; }
+  .agenda .heading [aria-expanded] { color: var(--ink-2); font-size: 13px; min-width: 44px; }
+  .agenda .heading [aria-expanded]:hover { color: var(--accent); }
+  .day-strip { display: grid; grid-template-columns: repeat(7, minmax(0, 1fr)); margin: 8px -7px 0; }
+  .day-strip button {
+    flex-direction: column; gap: 4px; padding: 4px 0; border: 0; color: var(--ink-2); font-size: 13px;
+  }
+  .day-strip b { width: 32px; border-radius: 50%; color: var(--ink); line-height: 32px; font-size: 15px; }
+  .day-strip [aria-current] b { color: var(--accent); box-shadow: inset 0 0 0 1px var(--soft); }
+  .day-strip [aria-pressed='true'] b { color: var(--paper); background: var(--accent); box-shadow: none; }
+  .day-classes, .agenda .homework { margin-top: 18px; padding-top: 12px; border-top: 1px solid var(--line); }
+  .day-classes p, .agenda .no-tasks { padding: 6px 0; font-size: 14px; }
+  .day-classes button, .upcoming button {
+    width: 100%; border: 0; padding: 10px 0; color: var(--ink); text-align: left; white-space: normal; font-size: 15px;
+  }
+  .day-classes button { display: grid; grid-template-columns: 58px minmax(0, 1fr) auto; }
+  .agenda small { display: block; margin-top: 2px; font-size: 13px; color: var(--ink-2); }
+  .day-classes .hours { font-weight: 500; }
+  .day-classes .hours small { font-weight: 400; }
+  .day-classes .course { padding-left: 14px; border-left: 2px solid var(--line-2); }
+  .day-classes .lesson-status { margin-left: 10px; font-size: 13px; }
+  .day-classes .current .course { border-color: var(--accent); }
+  .day-classes .current :is(.hours, .lesson-status), .upcoming .soon { color: var(--accent); }
+  .day-classes .past { color: var(--ink-2); }
+  .agenda .compact:not(.editing, .blocked) > .hint { display: none; }
+  .agenda .homework > .hint { margin-top: 8px; }
+  .upcoming li { display: flex; margin-left: -12px; }
+  .upcoming label { display: grid; place-items: center; width: 44px; flex: none; cursor: pointer; }
+  .upcoming input { width: 19px; height: 19px; cursor: pointer; }
+  .upcoming button { min-width: 0; gap: 12px; justify-content: space-between; }
+  .upcoming button > span { min-width: 0; }
+  .upcoming button > span > * { display: block; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+  .upcoming time { text-align: right; font-size: 13px; flex: none; }
+  .upcoming time small { color: inherit; }
+  .agenda button.overdue { font-size: 13px; }
+}
+
+@media (max-width: 350px) {
+  .day-strip { margin-inline: -16px; }
+  .agenda header { gap: 6px; }
+  .agenda > div:first-child h2 { font-size: 19px; }
+  .top:has(.agenda.first) .headline h1 { font-size: 17px; }
+  .agenda h2 span { margin-left: 5px; font-size: 13px; }
+}
+
+@media (forced-colors: active) {
+  .day-strip [aria-pressed='true'] b { background: Highlight; color: HighlightText; }
+}

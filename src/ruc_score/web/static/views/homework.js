@@ -51,11 +51,34 @@ function advice({ demo, monitor, server }, blocked) {
   return ['提醒需要 RUC-Score 在运行。休眠或关机错过的提醒，会在恢复后、截止前补发。', h('a', { href: '#/settings' }, '放到服务器上')];
 }
 
-export function homework(root, actions) {
+/** 总览先列未截止的三项。已截止但未勾选的仍可展开处理。 */
+export function upcoming(items, at) {
+  const pending = items.filter((item) => !item.done);
+  const next = pending.filter((item) => item.due > at).sort((a, b) => a.due - b.due);
+  return { next: next.slice(0, 3), total: next.length, past: pending.length - next.length };
+}
+
+function shortDeadline(due, at) {
+  const date = dateOf(due);
+  if (date === dateOf(at)) return '今天';
+  if (date === dateOf(at + DAY)) return '明天';
+  const [year, month, day] = date.split('-');
+  const prefix = year === dateOf(at).slice(0, 4) ? '' : year + '年';
+  return `${prefix}${Number(month)}月${Number(day)}日`;
+}
+
+export function homework(root, actions, { compact = false } = {}) {
+  let expanded = false;
   let state, courses, blocked, identity;
   const title = h('h2', { tabindex: -1 }, '作业');
-  const add = h('button', { class: 'primary', onclick: () => edit() }, '记一项作业');
-  const section = h('section', { class: 'section homework' }, h('div', { class: 'heading' }, title, add));
+  const add = h('button', { class: compact ? 'quiet add-task' : 'primary', onclick: () => edit() },
+    compact ? '＋ 记作业' : '记一项作业');
+  const more = h('button', { class: 'quiet', onclick: () => {
+    expanded = !expanded;
+    draw(state, courses, blocked, identity);
+  } });
+  const section = h('section', { class: 'section homework' },
+    h('div', { class: 'heading' }, title, compact && more, add));
   root.append(section);
   const hint = slot(section, { class: 'hint' });
   const editor = h('div');
@@ -81,6 +104,7 @@ export function homework(root, actions) {
   function close() {
     editor.replaceChildren();
     add.hidden = false;
+    if (compact) section.classList.remove('editing');
   }
 
   function edit(item = {}, course = item.course) {
@@ -91,6 +115,7 @@ export function homework(root, actions) {
       return;
     }
     add.hidden = true;
+    if (compact) section.classList.add('editing');
     const cancel = () => {
       close();
       add.focus({ preventScroll: true });
@@ -110,7 +135,8 @@ export function homework(root, actions) {
   function task(item) {
     const { course, done, due, id, what } = item;
     const name = [course, what].filter(Boolean).join(' · ');
-    const left = due - now();
+    const at = now();
+    const left = due - at;
     const check = h('input', {
       type: 'checkbox', checked: done, disabled: !!blocked, id: `check-${id}`,
       'aria-label': `${done ? '标为未完成' : '标为完成'} ${name}`,
@@ -126,6 +152,13 @@ export function homework(root, actions) {
         }
       },
     });
+    if (compact && !expanded && !done) {
+      return h('li', null, h('label', null, check),
+        h('button', { class: 'task-summary', disabled: !!blocked, id: `edit-${id}`, onclick: () => edit(item) },
+          h('span', null, h('b', null, course), what && h('small', null, what)),
+          h('time', { class: left <= DAY ? 'soon' : '', datetime: beijing(due).slice(0, 16) + '+08:00' },
+            shortDeadline(due, at), h('small', null, timeOf(due)))));
+    }
     const remove = busy(async () => {
       if (!(await confirm('删除这项作业？', [name, `${deadline(due)} 截止`], '删除'))) return;
       await save('DELETE', { id });
@@ -146,19 +179,35 @@ export function homework(root, actions) {
     state = current;
     courses = names;
     blocked = problem || state.homework?.problem;
-    if (identity !== key) close();
+    if (identity !== key) {
+      close();
+      expanded = finished.open = false;
+    }
     identity = key;
     add.disabled = !!blocked;
+    if (compact) section.classList.toggle('blocked', !!blocked);
     const items = state.homework?.items ?? [];
-    const todo = items.filter((item) => !item.done);
+    const preview = compact && !expanded;
+    const at = now();
+    const { next, total, past } = preview ? upcoming(items, at) : {};
+    const todo = preview ? next : items.filter((item) => !item.done);
+    if (compact) {
+      section.classList.toggle('compact', preview);
+      tell(title, preview ? '待交作业' : '全部作业');
+      tell(more, expanded ? '收起' : total > 3 ? `全部 ${total} 项` : '全部');
+      more.setAttribute('aria-expanded', String(expanded));
+      more.hidden = !items.length && !expanded;
+    }
     const done = items.filter((item) => item.done);
     hint([blocked, state.demo, state.monitor.channels, state.monitor.desktop, state.server?.phase], () => advice(state, blocked));
-    open([todo, blocked, state.monitor.channels, Math.floor(now() / 60)], () => [
-      todo.length ? h('ul', { class: 'tasks' }, todo.map(task)) : !blocked && h('p', { class: 'no-tasks' }, '没有待完成的作业。'),
+    open([todo, preview, past, blocked, state.monitor.channels, Math.floor(at / 60)], () => [
+      todo.length ? h('ul', { class: preview ? 'upcoming' : 'tasks' }, todo.map(task)) :
+        !blocked && h('p', { class: 'no-tasks' }, preview ? '没有待交的作业。' : '没有待完成的作业。'),
+      preview && past > 0 && h('button', { class: 'quiet overdue', onclick: () => more.click() }, `${past} 项已截止，展开处理`),
     ]);
-    finished.hidden = !done.length;
+    finished.hidden = preview || !done.length;
     tell(summary, `已完成（${done.length}）`);
-    completed([done, blocked], () => h('ul', { class: 'tasks' }, done.map(task)));
+    completed(preview ? null : [done, blocked], () => !preview && h('ul', { class: 'tasks' }, done.map(task)));
   }
 
   return { draw, jump, add: (name) => edit({}, name) };

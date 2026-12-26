@@ -10,6 +10,7 @@ import transcript from './views/transcript.js';
 
 const VIEWS = { '': overview, transcript, simulator, timetable, picks, settings };
 const main = document.getElementById('view');
+const narrow = matchMedia('(max-width: 720px)');
 const corner = document.getElementById('account');
 const account = slot(corner);
 const icon = document.getElementById('icon');
@@ -27,6 +28,7 @@ let timer;
 let checkedBefore;
 
 const actions = {
+  get mobile() { return narrow.matches && !document.documentElement.classList.contains('app'); },
   login: () => openLogin(state.account, state.server?.phase === 'there', () => schedule(400)), // 等后台开始查分，再来看新的状态
   refresh,
   async check() {
@@ -192,6 +194,9 @@ window.addEventListener('hashchange', () => {
   navigate();
   if (document.activeElement === document.body) main.focus({ preventScroll: true }); // 点的链接跟着旧页面一起没了
   if (!state) refresh();
+});
+narrow.addEventListener('change', () => {
+  if (state && view === overview) draw();
 });
 document.addEventListener('visibilitychange', () => document.hidden || refresh());
 navigate();

@@ -1,13 +1,11 @@
-import { api, count, h, slot, tell } from '../dom.js';
+import { count, h, slot, tell } from '../dom.js';
 import { dateOf, dayName, deadline, homework, now, timeOf, weekday } from './homework.js';
-import { lostContact } from './server.js';
+import { classesOn, inWeek, watchSchedule } from './schedule.js';
 
 const SCHOOL = 'https://jw.ruc.edu.cn/Njw2017/index.html#/student/student-course-list/';
-const FRESH = 12 * 3600;
-const empty = () => ({ semester: '', semesters: [], periods: [], lessons: [], days: [], read_at: 0 });
 const join = (...parts) => parts.filter(Boolean).join(' · ');
 const hours = ({ starts, ends }) => [starts, ends].filter(Boolean).join('–');
-const period = ({ first, last }) => (first === last ? `${first}` : `${first}–${last}`) + ' 节';
+export const period = ({ first, last }) => (first === last ? `${first}` : `${first}–${last}`) + ' 节';
 const shortDate = (date) => date.split('-').slice(1).map(Number).join('/');
 
 export default function timetable(root, actions) {
@@ -19,57 +17,21 @@ export default function timetable(root, actions) {
   const controls = slot(root, { class: 'week-controls row' });
   const schedule = slot(root);
   const book = homework(root, actions);
-  let table = empty();
-  let state, identity, week, problem = '', loading = false, turn = 0;
-  let dialog;
+  const scheduleReader = watchSchedule(header, draw);
+  let lastIdentity, week, dialog;
 
   function showWeek(value) {
     week = value;
-    draw();
+    scheduleReader.redraw();
   }
 
-  // 先显示加密缓存。仅打开页面、换学期和手动刷新时向学校请求，轮询只更新作业。
-  async function load(semester = '', insist = false) {
-    const ticket = ++turn;
-    const current = () => ticket === turn && root.contains(header);
-    const path = `timetable?semester=${encodeURIComponent(semester)}`;
-    loading = true;
-    problem = '';
-    if (!insist) {
+  function draw(state, { identity, table, names, blocked, problem, loading }) {
+    if (lastIdentity !== identity) {
+      lastIdentity = identity;
+      dialog?.close();
       week = undefined;
-      table = { ...empty(), semesters: table.semesters, semester };
     }
-    draw();
-    try {
-      if (!insist) {
-        const cached = await api(path);
-        if (!current()) return;
-        table = cached;
-        draw();
-        const age = now() - table.read_at;
-        if (!state.account || lostContact(state.server) || (table.read_at && age >= 0 && age < FRESH)) return;
-      }
-      const result = await api('timetable', { method: 'POST', body: { semester, insist } });
-      if (current()) table = result;
-    } catch (error) {
-      if (!current()) return;
-      problem = error.message;
-      // 学校可能只给了学期列表，没开放这个学期的课表。
-      const cached = await api(path).catch(() => null);
-      if (current() && cached) table = cached;
-    } finally {
-      if (current()) {
-        loading = false;
-        draw();
-      }
-    }
-  }
-
-  function draw() {
-    if (!root.contains(header)) return;
-    const { account, server, homework: tasks } = state;
-    const lost = lostContact(server);
-    const blocked = lost ? `${lost.title}。${lost.detail}` : !tasks ? '服务器还不支持课表和作业，请先更新服务器。' : '';
+    const { account, homework: tasks } = state;
     const items = tasks?.items.filter((item) => !item.done) ?? [];
     const { lessons, days, read_at: read, semesters, semester } = table;
     const today = dateOf(now());
@@ -77,12 +39,11 @@ export default function timetable(root, actions) {
     const max = Math.max(0, ...days.map((day) => day.week), ...lessons.map((lesson) => lesson.weeks.at(-1) ?? 0));
     if (week > max) week = undefined;
     const chosen = week ?? current ?? 0;
-    const names = [...new Set(lessons.filter((lesson) => !lesson.meeting && !lesson.suspended).map((lesson) => lesson.name))];
     book.draw(state, names, blocked, identity);
     const details = (lesson) => {
       dialog = showLesson(root, lesson, blocked || tasks?.problem ? null : book.add);
     };
-    const refresh = () => load(semester, true);
+    const refresh = () => scheduleReader.load(semester, true);
     const open = items.filter((item) => item.due > now()).length;
     const summary = read ? todayText(table, today, current) : loading ? '正在读取课表…' :
       !account ? '登录后可以读取教务系统的课表。也可以直接在下面记作业。' : '还没有读到这个学期的课表。';
@@ -97,7 +58,7 @@ export default function timetable(root, actions) {
       new Date().getTimezoneOffset() !== -480 && h('p', { class: 'hint' }, '本页日期和时间均为北京时间。'),
     ]);
     controls([semester, semesters, chosen, current, max, today], () => [
-      semesters.length > 0 && h('select', { id: 'semester', 'aria-label': '学期', onchange: (e) => load(e.target.value) },
+      semesters.length > 0 && h('select', { id: 'semester', 'aria-label': '学期', onchange: (e) => { week = undefined; scheduleReader.load(e.target.value); } },
         !semester && h('option', { value: '', selected: true, disabled: true }, '选择学期'),
         semesters.map(({ id, name }) => h('option', { value: id, selected: semester === id }, name || id))),
       max > 0 && weekPicker(chosen, current, max, showWeek),
@@ -110,21 +71,7 @@ export default function timetable(root, actions) {
     ]);
   }
 
-  return (updated) => {
-    state = updated;
-    const key = JSON.stringify([state.account?.id, state.account?.login_at, state.grades?.student, state.server?.phase, !!lostContact(state.server), !!state.homework]);
-    if (identity === key) return draw();
-    identity = key;
-    dialog?.close();
-    table = empty();
-    if (state.homework) load();
-    else {
-      turn++;
-      loading = false;
-      problem = '';
-      draw();
-    }
-  };
+  return scheduleReader.update;
 }
 
 function weekPicker(chosen, current, max, show) {
@@ -138,15 +85,13 @@ function weekPicker(chosen, current, max, show) {
     current && chosen !== current && h('button', { class: 'quiet', onclick: () => show(undefined) }, '回本周'));
 }
 
-const inWeek = (lesson, week) => !week || !lesson.weeks.length || lesson.weeks.includes(week);
-
 function todayText({ days, lessons }, today, current) {
   if (!days.length) return '没有读到校历，可以查看课程和周次。';
   if (today < days[0].date) return `这个学期还没开始，校历从 ${shortDate(days[0].date)} 开始。`;
   if (today > days.at(-1).date) return '这个学期已经结束。';
   if (!current) return '校历里没有今天的周次。';
   const time = timeOf(now());
-  const classes = lessons.filter((lesson) => lesson.day === weekday(today) && inWeek(lesson, current) && !lesson.suspended && !lesson.meeting);
+  const classes = classesOn(lessons, today, current);
   const left = classes.filter((lesson) => !lesson.ends || lesson.ends > time);
   const first = left[0];
   const note = days.find((day) => day.date === today)?.note;
@@ -234,7 +179,7 @@ function lessonButton(lesson, details, week) {
     span && (!week || /[单双]周/.test(span)) && h('small', null, span));
 }
 
-function showLesson(root, lesson, add) {
+export function showLesson(root, lesson, add) {
   const { name, day, title, teacher, assistant, span, place, campus, note, meeting, suspended } = lesson;
   const fields = [
     ['时间', day ? join(dayName(day), period(lesson), hours(lesson)) : '待定'],

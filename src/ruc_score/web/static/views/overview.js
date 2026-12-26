@@ -1,6 +1,7 @@
 import { distribution, trend } from '../charts.js';
 import { badge, courseTable, pair, termName } from '../courses.js';
 import { api, busy, clauses, count, fixed, gradePoint, h, plain, since, slot, when } from '../dom.js';
+import agenda from './agenda.js';
 import { deadline, now } from './homework.js';
 import { lostContact } from './server.js';
 
@@ -12,8 +13,11 @@ let expanded = false; // 动态是否全部展开，切换页面后仍然保留
 export default function overview(root, actions) {
   const top = h('div', { class: 'top' });
   root.append(top);
-  const status = slot(top);
+  const status = slot(top, { class: 'headline' });
   const news = slot(top, { class: 'news' });
+  const daily = h('div', { class: 'agenda', hidden: true });
+  top.append(daily);
+  let showDay;
   const network = slot(top, { class: 'sub network' });
   const due = slot(top, { class: 'sub network next-due' });
   const totals = slot(top, { class: 'totals' });
@@ -36,7 +40,15 @@ export default function overview(root, actions) {
     const today = new Date().toDateString();
     news([changes, term?.name, today], () => changes.length > 0 && h('ol', null, changes.map((one) => newsItem(one, term))));
     network([traffic], () => traffic?.left && !traffic.low && ['校园网可用流量\u00a0', link(traffic.page, traffic.left)]);
-    const next = state.homework?.items.find((item) => !item.done && item.due > now());
+    daily.hidden = !actions.mobile;
+    if (actions.mobile) {
+      showDay ??= agenda(daily, actions);
+      daily.classList.toggle('first', !!account && !lost && !changes.length && !needsLogin(account, monitor));
+      showDay(state);
+    } else if (showDay) {
+      daily.querySelector('dialog[open]')?.close();
+    }
+    const next = !actions.mobile && state.homework?.items.find((item) => !item.done && item.due > now());
     due([next, today], () => next && ['下次交作业　', link('#/timetable', [next.course, next.what, deadline(next.due)].filter(Boolean).join(' · '))]);
     totals([grades, before], () => grades?.courses.length > 0 && totalsCard(grades, before));
     const expired = account?.expires_at < Date.now() / 1000;
