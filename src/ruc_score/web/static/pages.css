@@ -268,7 +268,10 @@ details > :not(summary) { margin: 0 16px 16px; }
 .problem { color: var(--accent); }
 .problem a { text-decoration: underline; text-underline-offset: 4px; }
 
+.phone-address { overflow-wrap: anywhere; }
 .gate { max-width: 400px; }
+.gate form + p { margin-top: 20px; }
+.gate .problem:empty { display: none; }
 .gate > p { margin: 6px 0 24px; color: var(--ink-2); font-size: 14px; }
 .gate > p span { white-space: nowrap; }
 body:has(.gate) .bar nav { display: none; }

@@ -29,7 +29,8 @@ let checkedBefore;
 
 const actions = {
   get mobile() { return narrow.matches && !document.documentElement.classList.contains('app'); },
-  login: () => openLogin(state.account, state.server?.phase === 'there', () => schedule(400)), // 等后台开始查分，再来看新的状态
+  get remote() { return !!state?.mobile; },
+  login: () => openLogin(state.account, state.server?.phase === 'there', () => schedule(400), !!state.mobile), // 等后台开始查分，再来看新的状态
   refresh,
   async check() {
     checkedBefore = state.monitor.checked_at ?? 0;
@@ -75,7 +76,13 @@ async function refresh() {
     loadedAt = Date.now() / 1000;
     offline.hidden = true;
   } catch (error) {
-    if (error.status === 401) return askToken();
+    if (before?.mobile && (error.status === 401 || error.code === 'mobile_closed')) {
+      // 清除成绩、打开的对话框和未提交的表单，再显示新的访问口令页。
+      document.body.replaceChildren();
+      location.reload();
+      return;
+    }
+    if (error.status === 401) return askToken(error.code === 'mobile_auth');
     const updating = state?.update?.phase === 'installing' && '正在更新，装好以后这里会自动恢复。';
     tell(offline, updating || `${error.message}。${state ? `下面还是 ${when(loadedAt)} 的内容。` : ''}`);
     offline.hidden = false;
@@ -86,7 +93,8 @@ async function refresh() {
   announce();
   report(before?.picks.targets ?? []);
   announceMove(before?.server, state.server);
-  draw();
+  if (main.className === 'gate') navigate(); // 另一个标签页里已经通过了认证
+  else draw();
 }
 
 function pace() {
@@ -139,6 +147,7 @@ function draw() {
   tell(upgrade, `更新到 ${state.update?.version}`);
   account(state.account, accountChip);
   corner.hidden = !state.account && view === overview; // 总览的标题下面已经有登录按钮
+  update ??= view(main, actions); // 等认证通过再初始化，手机不会去读取电脑端的设置
   update(state);
 }
 
@@ -159,33 +168,46 @@ function navigate() {
   }
   main.replaceChildren();
   main.className = `view-${name || 'overview'}`;
-  update = view(main, actions);
+  update = undefined;
   if (state) draw();
   window.scrollTo(0, 0);
 }
 
-function askToken() {
-  offline.hidden = true; // 能来问口令，说明面板连得上
+function askToken(remote) {
+  offline.hidden = true;
   corner.hidden = true;
-  if (main.className === 'gate') return; // 已经在问了，别冲掉正在输入的口令
+  if (main.className === 'gate') return;
   state = undefined;
-  const input = h('input', { type: 'password', autocomplete: 'current-password', required: true });
-  const form = h('form', null, h('label', null, '访问口令', input), h('button', { class: 'primary' }, '进入'));
+  const input = h('input', { type: 'password', autocomplete: 'current-password', required: true,
+    name: 'token', autocapitalize: 'none', spellcheck: 'false', maxlength: remote ? 64 : null });
+  const submit = h('button', { class: 'primary' }, '进入');
+  const problem = h('p', { class: 'problem', role: 'alert' });
+  const title = remote ? '手机访问口令' : '访问口令';
+  const form = h('form', null, h('label', null, title, input), problem, submit);
   form.addEventListener('submit', async (event) => {
     event.preventDefault();
+    if (submit.disabled) return;
+    submit.disabled = true;
+    tell(problem, '');
     try {
       await api('auth', { method: 'POST', body: { token: input.value.trim() } });
+      input.value = '';
       navigate();
       await refresh();
     } catch (error) {
-      toast(error.message, 'bad');
+      tell(problem, error.message);
+      input.select();
+    } finally {
+      submit.disabled = false;
     }
   });
   main.className = 'gate';
   main.replaceChildren(
-    h('h1', null, '输入访问口令'),
-    h('p', null, '口令在启动面板时的日志里，也在那台机器的 ', h('span', null, '~/.ruc-score/web-token'), ' 里；自己设过的，就是 config.toml 里写的那个。'),
+    h('h1', null, remote ? '访问我的面板' : '输入访问口令'),
+    remote ? h('p', null, '请输入开启手机访问时生成的口令。这里无需填写教务系统密码。') :
+      h('p', null, '口令在启动面板时的日志里，也在那台机器的 ', h('span', null, '~/.ruc-score/web-token'), ' 里；自己设过的，就是 config.toml 里写的那个。'),
     form,
+    remote && h('p', null, '只在自己的设备上使用。用完后可在「设置」里退出此设备。'),
   );
   input.focus();
 }
@@ -197,6 +219,9 @@ window.addEventListener('hashchange', () => {
 });
 narrow.addEventListener('change', () => {
   if (state && view === overview) draw();
+});
+window.addEventListener('pageshow', (event) => {
+  if (event.persisted && state?.mobile) location.reload();
 });
 document.addEventListener('visibilitychange', () => document.hidden || refresh());
 navigate();

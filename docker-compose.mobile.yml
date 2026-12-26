@@ -1,0 +1,29 @@
+# 在已有的服务上叠加 HTTPS，使用同一网络空间中的 127.0.0.1，见 docs/mobile.md。
+services:
+  ruc-score:
+    ports:
+      - "80:80"
+      - "443:443"
+      - "443:443/udp"
+
+  caddy:
+    image: caddy:2.11.9-alpine
+    restart: unless-stopped
+    network_mode: service:ruc-score
+    depends_on:
+      ruc-score:
+        condition: service_started
+        restart: true
+    volumes:
+      - type: bind
+        source: ./Caddyfile.mobile
+        target: /etc/caddy/Caddyfile
+        read_only: true
+        bind:
+          create_host_path: false
+      - caddy-data:/data
+      - caddy-config:/config
+
+volumes:
+  caddy-data:
+  caddy-config:

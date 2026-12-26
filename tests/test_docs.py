@@ -144,6 +144,8 @@ def test_only_fictional_data_is_committed() -> None:
         "key",
         "config.toml",
         "web-token",
+        "mobile.json",
+        "Caddyfile.mobile",
         "server.json",
     }
     assert [f for f in done.stdout.splitlines() if Path(f).name in private] == []

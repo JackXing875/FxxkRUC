@@ -24,11 +24,13 @@ from waitress.server import create_server
 
 from ruc_score.config import Config
 from ruc_score.errors import ConfigError
+from ruc_score.mobile import Mobile
 from ruc_score.monitor import Monitor
 from ruc_score.remote.outbox import Outbox
 from ruc_score.storage import delete, write_private
 from ruc_score.web.app import COOKIE, HEADER, LOCAL_HOSTS, create_app
 from ruc_score.web.demo import demo_monitor, demo_traffic
+from ruc_score.web.mobile import MobileGate
 from ruc_score.web.panel import Panel, Shell
 
 RECORD = "panel.json"
@@ -59,7 +61,7 @@ def hosting(
 ) -> Iterator[tuple[str, Panel]]:
     """启动面板和监控，给出面板的地址；离开时把它们停掉。
 
-    ``at`` 和 ``outbox`` 是在服务器上替本人的电脑运行时用的：不听端口，只听一个套接字文件，
+    ``at`` 和 ``outbox`` 是在服务器上替本人的电脑运行时用的：主面板只听一个套接字文件，
     能打开这个文件的只有同一个用户，所以也不用口令。
     """
     source = demo_monitor() if demo else contextlib.nullcontext(Monitor(config, attended=True))
@@ -81,7 +83,10 @@ def hosting(
         # 页面开着的时候连接不断，服务器自己的循环停不下来，所以让它在后台线程里跑
         Thread(target=server.run, name="web", daemon=True).start()
         panel.start()
+        phone = None
         try:
+            if not demo:
+                phone = _mobile_listener(panel)
             if url and not demo:
                 about = {"url": url, "id": panel.id, "pid": os.getpid()}
                 write_private(record, json.dumps(about).encode())
@@ -89,6 +94,9 @@ def hosting(
         except KeyboardInterrupt:  # 按了 Ctrl+C，或者被 systemd 停掉，都算正常退出
             pass
         finally:
+            if phone:
+                with contextlib.suppress(OSError):
+                    phone.trigger.pull_trigger(phone.close)
             panel.stop(60 if at else 3)  # 服务器上没有人等着，正在查分或者选课就让它做完
             if url and not demo:
                 delete(record)
@@ -161,6 +169,30 @@ def _listen(app: Flask, config: Config) -> Any:
         log.info("端口 %d 被占用，这次换一个空闲的", port)
         listener = _bind(bind, 0)
     return create_server(app, sockets=[listener], threads=8)
+
+
+def _mobile_listener(panel: Panel) -> Any:
+    """独立入口只接受本机代理。启动失败时，原有面板和监控仍应正常运行。"""
+    try:
+        settings = Mobile.load(panel.config.home)
+        if not settings:
+            return None
+        gate = MobileGate(panel.config.home, settings)
+        app = create_app(panel, mobile=gate)
+        listener = _bind("127.0.0.1", settings.port)
+        try:
+            server = create_server(
+                app, sockets=[listener], threads=4, max_request_body_size=256 * 1024
+            )
+        except Exception:
+            listener.close()
+            raise
+    except (ConfigError, OSError) as exc:
+        log.error("无法开启手机入口，请检查配置和端口：%s", exc)
+        return None
+    panel.mobile = gate
+    Thread(target=server.run, name="mobile", daemon=True).start()
+    return server
 
 
 def _bind(host: str, port: int) -> socket.socket:

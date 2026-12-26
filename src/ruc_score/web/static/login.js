@@ -3,7 +3,7 @@ import { api, busy, choice, clauses, h, tell, toast } from './dom.js';
 const POLL = 2000;
 
 /** 登录窗口。登录一律由本人完成：微信里确认，或亲自填验证码。密码可以保存，验证码每次都要填。 */
-export function openLogin(account, away, onDone) {
+export function openLogin(account, away, onDone, remote = false) {
   const first = account?.password_saved || account?.expiring ? 'password' : 'wechat'; // 只有密码登录能续 7 天
   let timer;
   let turn = 0; // 换了登录方式，前一种迟到的回应就不要了
@@ -49,7 +49,7 @@ export function openLogin(account, away, onDone) {
   function fail(error, method) {
     const mismatch = error.code === 'account_mismatch';
     const reason = mismatch
-      ? `${error.message.split('。')[0]}。换账号会清空现在的成绩记录和动态。`
+      ? `${error.message.split('。')[0]}。${remote ? '请在电脑端切换账号。' : '换账号会清空现在的成绩记录和动态。'}`
       : error.message.replace(/ ?`ruc-score login --password`/, '密码登录'); // 后端这句是写给命令行的
     body.replaceChildren(
       h('p', { class: 'problem', role: 'alert' }, reason),
@@ -57,7 +57,7 @@ export function openLogin(account, away, onDone) {
         'div',
         { class: 'row' },
         h('button', { class: 'primary', onclick: () => show(method) }, mismatch ? '用原来的账号重试' : '重试'),
-        mismatch && h('button', { onclick: () => show(method, { switching: true }) }, '清空并换账号'),
+        mismatch && !remote && h('button', { onclick: () => show(method, { switching: true }) }, '清空并换账号'),
       ),
     );
     if (!dialog.contains(document.activeElement)) body.querySelector('button').focus();

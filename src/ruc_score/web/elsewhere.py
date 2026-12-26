@@ -63,6 +63,7 @@ HERE = (
     "/api/auth",
     "/api/campus",
     "/api/doctor",
+    "/api/mobile/logout",
     "/api/panel",
     "/api/quit",
     "/api/server",

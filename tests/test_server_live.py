@@ -171,6 +171,14 @@ def test_from_start_to_end(
         assert computer.do("timetable")["lessons"][0]["place"] == "教二2304"
         assert admin.sh(f"stat -c %a {HOME}/.local/share/ruc-score/data") == "700"
 
+        # 使用托管版自带的 Python 开启入口。下一次服务启动时读取，不另外启动监控。
+        mobile = (
+            f"runuser -u ruc-score -- {HOME}/.local/share/ruc-score/current/bin/python "
+            "-I -m ruc_score mobile --managed"
+        )
+        admin.sh(f"{mobile} enable https://score.example.com >/dev/null")
+        assert admin.sh(f"stat -c %a {HOME}/.local/share/ruc-score/data/mobile.json") == "600"
+
         # 电脑关了，它自己也会选课。意外退出了会自动重新启动，一启动就看一次名额，不用等：
         # 夜里要隔 10 分钟才看
         computer.turn_off()
@@ -180,6 +188,9 @@ def test_from_start_to_end(
         until(lambda: ruc.center.submitted == ["史学概论"], 60)
         computer.turn_on()
         until(lambda: computer.where() == "there ok", 60)
+        assert computer.ask("state").get("mobile_origin") == "https://score.example.com"
+        admin.sh(f"{mobile} disable >/dev/null")
+        assert not computer.ask("state").get("mobile_origin")
         computer.do("check")
         until(lambda: _score(computer, "操作系统") == "88", 30)
 

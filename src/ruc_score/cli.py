@@ -26,6 +26,7 @@ from ruc_score.errors import ConfigError, LoginRequired, RucScoreError
 from ruc_score.export import to_csv, to_json
 from ruc_score.grading import format_point, letter, summarize
 from ruc_score.login import LoginService, PendingWeChat
+from ruc_score.mobile import mobile
 from ruc_score.models import CHINA, Course, Snapshot
 from ruc_score.monitor import Monitor, Result, Status
 from ruc_score.notify import CHANNELS, Notifier
@@ -352,6 +353,8 @@ def traffic() -> None:
 
 
 # ---- 面板 ----
+
+cli.add_command(mobile)
 
 
 @cli.command()

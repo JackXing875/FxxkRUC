@@ -40,6 +40,7 @@ from ruc_score.web import view
 if TYPE_CHECKING:
     from ruc_score.desktop.updater import Updater
     from ruc_score.remote.server import Server
+    from ruc_score.web.mobile import MobileGate
 
 HALT_SECONDS = 150
 """停下查分和选课时最多等多久。学校的网站慢的时候，一次查询就要一两分钟。"""
@@ -80,6 +81,7 @@ class Panel:
         self.reminder = Reminder(monitor)
         self.schedule = Schedule(monitor)
         self.token = token
+        self.mobile: MobileGate | None = None
         self.demo = demo
         self.shell = shell
         self.outbox = outbox
@@ -192,7 +194,7 @@ class Panel:
 
     # ---- 查看 ----
 
-    def view(self) -> dict[str, Any]:
+    def view(self, *, collect: bool = True) -> dict[str, Any]:
         server, away = self.server, self.away
         found = server.latest() if server and away else None
         if found is None:
@@ -209,7 +211,7 @@ class Panel:
             "server": server.view() if server else None,
             "setup": setup.view() if setup else None,
             "move": self.outbox.move if self.outbox else "",
-            "notes": self.outbox.collect() if self.outbox else [],
+            "notes": self.outbox.collect() if self.outbox and collect else [],
         }
 
     def mark_seen(self, until: float | None = None) -> None:

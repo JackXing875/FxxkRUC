@@ -20,6 +20,7 @@ from flask import Flask, Response, jsonify, request
 from ruc_score.errors import AccountMismatch, ConfigError, RucScoreError
 from ruc_score.export import to_csv, to_json
 from ruc_score.web import elsewhere, view
+from ruc_score.web.mobile import MobileGate
 from ruc_score.web.panel import Panel, wait_a_moment
 
 LOCAL_HOSTS = {"localhost", "127.0.0.1", "::1"}
@@ -29,7 +30,7 @@ _OPEN = {"/api/auth", "/api/panel"}
 _POLICY = "default-src 'self'; img-src 'self' data:; base-uri 'none'; frame-ancestors 'none'"
 
 
-def create_app(panel: Panel) -> Flask:
+def create_app(panel: Panel, *, mobile: MobileGate | None = None) -> Flask:
     # Windows 上，这几种类型是从注册表里读的，可能被别的软件改坏，那样浏览器会拒绝运行脚本
     for kind, suffix in (
         ("text/javascript", ".js"),
@@ -51,11 +52,20 @@ def create_app(panel: Panel) -> Flask:
 
     @app.before_request
     def guard() -> tuple[Response, int] | None:
+        if request.method not in {"GET", "HEAD"} and request.headers.get(HEADER) != "1":
+            return _error("请在面板页面里操作", 403)
+        if mobile:
+            denied = mobile.guard()
+            if denied:
+                return denied
+            if request.endpoint in {"start_wechat", "start_password"} and _body().get("switch"):
+                return _error("切换账号会清空记录，请在电脑端操作", 403)
+            return None
+        if "X-RUC-Gateway" in request.headers:
+            return _error("请将代理指向专用的手机入口", 403)
         host = urlsplit(f"//{request.host}").hostname
         if not panel.token and host not in LOCAL_HOSTS:
             return _error("面板只接受来自本机的访问", 403)
-        if request.method not in {"GET", "HEAD"} and request.headers.get(HEADER) != "1":
-            return _error("请在面板页面里操作", 403)
         needs_token = request.path.startswith("/api/") and request.path not in _OPEN
         if needs_token and not authorized():
             return _error("请输入访问口令", 401)
@@ -71,7 +81,7 @@ def create_app(panel: Panel) -> Flask:
         response.headers["X-Content-Type-Options"] = "nosniff"
         response.headers["Referrer-Policy"] = "no-referrer"
         response.headers["Cross-Origin-Resource-Policy"] = "same-origin"
-        if request.path.startswith("/api/"):
+        if request.path.startswith("/api/") or (mobile and request.endpoint != "static"):
             response.headers["Cache-Control"] = "no-store"
         return response
 
@@ -86,6 +96,8 @@ def create_app(panel: Panel) -> Flask:
     @app.post("/api/auth")
     def auth() -> Response | tuple[Response, int]:
         given = str(_body().get("token", ""))
+        if mobile:
+            return mobile.login(given)
         if not panel.token or not secrets.compare_digest(given.encode(), panel.token.encode()):
             wait_a_moment()
             return _error("口令不对", 401)
@@ -100,6 +112,10 @@ def create_app(panel: Panel) -> Flask:
         )
         return response
 
+    @app.post("/api/mobile/logout")
+    def end_mobile() -> Response | tuple[Response, int]:
+        return mobile.logout() if mobile else _error("这里没有手机会话", 404)
+
     @app.get("/api/panel")
     def identify() -> Response:
         return Response(panel.id, mimetype="text/plain")
@@ -108,7 +124,13 @@ def create_app(panel: Panel) -> Flask:
 
     @app.get("/api/state")
     def state() -> Response:
-        return jsonify(panel.view())
+        if mobile:
+            # 不能因为手机在看，就把桌面通知也当作已送达。
+            return jsonify(mobile.view(panel.view(collect=False), managed=panel.outbox is not None))
+        data = panel.view()
+        if panel.mobile:
+            data["mobile_origin"] = panel.mobile.origin()
+        return jsonify(data)
 
     @app.post("/api/check")
     def check() -> Response:

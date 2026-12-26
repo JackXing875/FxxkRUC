@@ -20,6 +20,10 @@ timetable.enc
 campus.enc
 campus.enc.lock
 campus.auth.lock
+mobile.json
+mobile.lock
+web-token
+Caddyfile.mobile
 key
 
 # 编辑器与系统

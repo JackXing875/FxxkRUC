@@ -35,9 +35,36 @@ window.mayClose = () => {
   return false;
 };
 
+function phoneSettings(root, actions) {
+  const leave = busy(async () => {
+    await api('mobile/logout', { method: 'POST' });
+    location.reload();
+  });
+  const phone = slot(root);
+  const account = slot(root);
+  const notices = slot(root);
+  return ({ mobile, account: student, monitor, server }) => {
+    phone(mobile, () => group('手机访问',
+      h('h3', null, '已连接到我的面板'),
+      h('p', { class: 'hint phone-address' }, mobile.origin),
+      h('p', { class: 'hint' }, '只结束这台设备的访问，教务系统仍保持登录，后台任务继续运行。'),
+      h('div', { class: 'row' }, h('button', { onclick: leave }, '退出此设备'))));
+    account(student, () => group('教务系统',
+      h('h3', null, student ? [student.name, student.id].filter(Boolean).join(' · ') : '还没有登录'),
+      h('p', { class: 'hint' }, server?.phase === 'there' ? '查分、选课和作业提醒在服务器上运行。' : '请保持运行面板的设备在线。'),
+      h('div', { class: 'row' }, h('button', { onclick: actions.login }, student ? '重新登录教务系统' : '登录教务系统'))));
+    notices([monitor.channels, monitor.desktop], () => group('通知和管理',
+      h('h3', null, monitor.channels ? `已启用 ${monitor.channels} 个通知渠道` : '还没设置通知渠道'),
+      monitor.desktop && monitor.channels === 1 && h('p', { class: 'hint' }, '目前只在电脑上提醒。'),
+      h('p', { class: 'hint' }, '请在电脑端管理通知渠道、校园网账号和服务器。')));
+  };
+}
+
 export default function settings(root, actions) {
   root.append(h('header', { class: 'page' }, h('h1', null, '设置')));
+  if (actions.remote) return phoneSettings(root, actions);
   const account = slot(root);
+  const phone = slot(root);
   const connection = campusLogin(root, actions);
   const place = whereabouts(root, actions);
   const form = h('form', null, h('p', { class: 'loading' }, '正在读取'));
@@ -218,6 +245,12 @@ export default function settings(root, actions) {
 
   return (state) => {
     account(state.account, () => showAccount(state.account));
+    phone(state.mobile_origin, () => group('手机访问',
+      state.mobile_origin
+        ? [h('h3', null, '手机入口已配置'), h('p', { class: 'phone-address' }, state.mobile_origin),
+          h('p', { class: 'hint' }, '请在手机浏览器打开上面的网址，输入独立的手机访问口令。')]
+        : h('p', { class: 'hint' }, '可在运行面板的服务器上配置独立的 HTTPS 入口。默认关闭。'),
+      h('a', { href: 'https://github.com/JackXing875/FxxkRUC/blob/mobile-pwa/docs/mobile.md', target: '_blank', rel: 'noreferrer' }, '手机访问与口令管理说明')));
     connection(state.campus);
     place(state);
     about.update(state);
