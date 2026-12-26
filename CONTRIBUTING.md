@@ -48,7 +48,8 @@ mypy
 | `src/ruc_score/picker.py`、`picks.py` | 自动选课：什么时候看名额、什么情况下提交；想选的班的清单 |
 | `src/ruc_score/client/timetable.py`、`schedule.py` | 解析本人课表、节次、校历和学期，保存加密缓存 |
 | `src/ruc_score/homework.py`、`reminder.py` | 作业清单和按渠道发送的截止提醒 |
-| `src/ruc_score/traffic.py` | 校园网流量：多久看一次、什么时候提醒 |
+| `src/ruc_score/client/campus.py`、`client/srun.py` | 核对本机校园网状态、准备认证参数和读取流量 |
+| `src/ruc_score/campus_auth.py`、`traffic.py` | 本机凭据、自动重连、失败退避和流量提醒 |
 | `src/ruc_score/notify/`、`messages.py` | 通知渠道；通知的内容 |
 | `src/ruc_score/storage.py` | 加密的文件 |
 | `src/ruc_score/web/` | 面板。`static/` 里的文件由浏览器直接加载，没有构建步骤 |

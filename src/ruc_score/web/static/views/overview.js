@@ -23,7 +23,7 @@ export default function overview(root, actions) {
   const log = slot(root, { class: 'log section' });
 
   return function render(state) {
-    const { account, demo, grades, history, monitor, scale, server, traffic } = state;
+    const { account, campus, demo, grades, history, monitor, scale, server, traffic } = state;
     const lost = lostContact(server);
     const away = !lost && server?.phase === 'there';
     const changes = unseen(history);
@@ -42,7 +42,7 @@ export default function overview(root, actions) {
     const expired = account?.expires_at < Date.now() / 1000;
     const alone = away && monitor.channels === 1 && monitor.desktop;
     const both = server?.phase === 'left' && server.link === 'shared';
-    notes([account, expired, today, demo, alone, away, both, monitor.channels, monitor.undelivered, grades?.evaluation_pending, traffic], () => [
+    notes([account, expired, today, demo, alone, away, both, monitor.channels, monitor.undelivered, grades?.evaluation_pending, traffic, campus?.enabled, campus?.pause, campus?.damaged], () => [
       account?.expiring && !lost && !needsLogin(account, monitor) && renewal(account, expired, away, actions),
       both && note('服务器上的也还在运行', '两边会互相挤掉登录，最好只留一边。', link('#/settings', '去处理')),
       grades?.evaluation_pending &&
@@ -51,6 +51,8 @@ export default function overview(root, actions) {
         note('有渠道没收到上次的通知', `${monitor.undelivered}。`, link('#/settings', '检查设置')),
       account && !demo && !monitor.channels &&
         note('还没设置通知', '出分只会显示在这里。', link('#/settings', '设置通知')),
+      (campus?.damaged || (campus?.enabled && campus.pause)) &&
+        note('校园网自动登录已暂停', campus.pause, link('#/settings', '检查账号')),
       traffic?.low && note(`校园网流量还剩 ${traffic.left}`, `${[traffic.paid, traffic.spent].filter(Boolean).join('，')}。`, link(traffic.page, '去看看')),
       alone && note('手机上收不到通知', '现在只在电脑上弹，电脑关着就收不到。', link('#/settings', '加一个渠道')),
       demo && note('这是演示', '数据都是虚构的，点「立即检查」看看出分时的样子。'),

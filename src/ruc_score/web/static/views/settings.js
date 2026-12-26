@@ -1,4 +1,5 @@
 import { api, busy, clauses, group, h, since, slot, tell, toast, when } from '../dom.js';
+import campusLogin from './campus.js';
 import whereabouts from './server.js';
 
 const DETAILS = {
@@ -37,6 +38,7 @@ window.mayClose = () => {
 export default function settings(root, actions) {
   root.append(h('header', { class: 'page' }, h('h1', null, '设置')));
   const account = slot(root);
+  const connection = campusLogin(root, actions);
   const place = whereabouts(root, actions);
   const form = h('form', null, h('p', { class: 'loading' }, '正在读取'));
   const campus = h('div', { role: 'status' });
@@ -139,7 +141,7 @@ export default function settings(root, actions) {
         draft.traffic &&
           group(
             '校园网流量',
-            h('p', { class: 'fill' }, '可用流量少于 ', numberInput(draft.traffic, 'remind_below', '流量少于多少 GB 时提醒', 0, 1000, 'any'), clauses(' GB 时提醒我，填 0 就不查。')),
+            h('p', { class: 'fill' }, '可用流量少于 ', numberInput(draft.traffic, 'remind_below', '流量少于多少 GB 时提醒', 0, 1000, 'any'), clauses(' GB 时提醒我，填 0 关闭提醒。自动登录单独设置。')),
             campus,
           ),
         !draft.read_only &&
@@ -216,6 +218,7 @@ export default function settings(root, actions) {
 
   return (state) => {
     account(state.account, () => showAccount(state.account));
+    connection(state.campus);
     place(state);
     about.update(state);
     network([state.traffic], () => state.traffic && flow(state.traffic));

@@ -15,6 +15,7 @@ from threading import Event, Lock, Thread
 from typing import TYPE_CHECKING, Any, Literal, Protocol
 
 from ruc_score import __version__, autostart, doctor, messages, settings, update
+from ruc_score.campus_auth import CampusAccess
 from ruc_score.client import Session
 from ruc_score.config import Config
 from ruc_score.errors import (
@@ -130,6 +131,7 @@ class Panel:
             self.config.home / "traffic-reminded",
             limit=lambda: self.config.traffic.remind_below,
             tell=lambda compose: self.monitor.tell(compose),
+            access=None if self.demo else CampusAccess(self.config),
             changed=self.changed,
         )
 
@@ -203,6 +205,7 @@ class Panel:
             "autostart": autostart.enabled() if self.shell else None,
             "update": asdict(self.updater.progress) if self.updater else None,
             "traffic": self.meter.view() if self.meter else None,
+            "campus": self.meter.access.view() if self.meter and self.meter.access else None,
             "server": server.view() if server else None,
             "setup": setup.view() if setup else None,
             "move": self.outbox.move if self.outbox else "",

@@ -140,6 +140,7 @@ def test_only_fictional_data_is_committed() -> None:
         "picks.enc",
         "homework.enc",
         "timetable.enc",
+        "campus.enc",
         "key",
         "config.toml",
         "web-token",

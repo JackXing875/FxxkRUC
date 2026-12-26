@@ -13,9 +13,10 @@ from threading import Event
 from typing import Any
 
 from ruc_score import messages
+from ruc_score.campus_auth import CampusAccess
 from ruc_score.client import campus
 from ruc_score.client.campus import GB, Usage, size
-from ruc_score.errors import NetworkError
+from ruc_score.errors import ConfigError, NetworkError
 from ruc_score.monitor import patrol
 from ruc_score.notify import Compose
 from ruc_score.storage import delete, write_private
@@ -43,7 +44,9 @@ class Meter:
         tell: Callable[[Compose], bool],
         changed: Callable[[], None] = lambda: None,
         clock: Callable[[], float] = time.time,
+        access: CampusAccess | None = None,
     ) -> None:
+        self.access = access
         self.usage: Usage | None = None
         self.problem = ""
         self._path = path
@@ -55,6 +58,8 @@ class Meter:
         """提醒过的是算到什么时候的流量。文件里也记着，但是文件可能写不进去。"""
         self._failures = 0
         self._wake = Event()
+        self._detect = Event()
+        self._next_detection = 0.0
         self._stopping = Event()
 
     def run(self) -> None:
@@ -65,6 +70,15 @@ class Meter:
         """设置改过了，马上看一次。"""
         self._wake.set()
 
+    def detect(self) -> None:
+        """主动检查也交给同一个后台线程，不清空认证失败次数和退避时间。"""
+        now = self._clock()
+        if now < self._next_detection:
+            raise ConfigError("刚刚检测过，请隔 15 秒再试")
+        self._next_detection = now + 15
+        self._detect.set()
+        self.hurry()
+
     def stop(self) -> None:
         self._stopping.set()
         self._wake.set()
@@ -72,9 +86,16 @@ class Meter:
     def look(self) -> float:
         """看一次，返回过多久再来看。"""
         usage, problem, again = None, "", float(EVERY_SECONDS)
-        if self._limit():
+        limit = self._limit()
+        requested = self._detect.is_set()
+        self._detect.clear()
+        if limit or self.access:
             try:
-                usage = campus.traffic()
+                usage = (
+                    self.access.check(bool(limit) or requested, self._stopping.is_set)
+                    if self.access
+                    else campus.traffic()
+                )
                 self._failures = 0
             except NetworkError as exc:
                 problem = str(exc)
@@ -84,8 +105,9 @@ class Meter:
             return again
         changed = (usage, problem) != (self.usage, self.problem)
         self.usage, self.problem = usage, problem
-        if usage:
-            again = self._weigh(usage, self._limit())
+        limit = self._limit()
+        if usage and limit:
+            again = self._weigh(usage, limit)
         if changed:
             self._changed()
         return again

@@ -61,6 +61,7 @@ ASKED = ("round", "category", "semester")
 HERE = (
     "/api/app/",
     "/api/auth",
+    "/api/campus",
     "/api/doctor",
     "/api/panel",
     "/api/quit",
