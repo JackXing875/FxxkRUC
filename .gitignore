@@ -22,6 +22,8 @@ campus.enc.lock
 campus.auth.lock
 mobile.json
 mobile.lock
+webpush.enc
+webpush.lock
 web-token
 Caddyfile.mobile
 key

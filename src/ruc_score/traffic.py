@@ -6,6 +6,7 @@
 from __future__ import annotations
 
 import logging
+import secrets
 import time
 from collections.abc import Callable
 from pathlib import Path
@@ -45,6 +46,7 @@ class Meter:
         changed: Callable[[], None] = lambda: None,
         clock: Callable[[], float] = time.time,
         access: CampusAccess | None = None,
+        push: Callable[[str], bool] | None = None,
     ) -> None:
         self.access = access
         self.usage: Usage | None = None
@@ -52,6 +54,9 @@ class Meter:
         self._path = path
         self._limit = limit
         self._tell = tell
+        self._push = push
+        self._pending_push: tuple[float, str] | None = None
+        self._pushed: float | None = None
         self._changed = changed
         self._clock = clock
         self._told: float | None = None
@@ -116,13 +121,26 @@ class Meter:
         """不多了就提醒。返回过多久再来看。"""
         if usage.left >= limit * GB:
             self._told = None
+            self._pending_push = None
+            self._pushed = None
             delete(self._path)
-        elif not self._reminded(usage.renews_at):
-            if not self._tell(messages.traffic_low(usage, limit)):
-                return RETRY_SECONDS[-1]
-            log.info("提醒过校园网流量不多了")
-            self._told = usage.renews_at
-            write_private(self._path, str(usage.renews_at).encode())
+        else:
+            cycle = usage.renews_at
+            reminded = self._reminded(cycle)
+            if self._pending_push and self._pending_push[0] != cycle:
+                self._pending_push = None
+            if self._push and not self._pending_push and not reminded and self._pushed != cycle:
+                self._pending_push = (cycle, secrets.token_hex(12))
+            # SSH 暂时断开时，只补手机那一份，不重复发已经成功的桌面和邮件提醒。
+            if self._push and self._pending_push and self._push(self._pending_push[1]):
+                self._pending_push = None
+                self._pushed = cycle
+            if not reminded:
+                if not self._tell(messages.traffic_low(usage, limit)):
+                    return RETRY_SECONDS[-1]
+                log.info("提醒过校园网流量不多了")
+                self._told = cycle
+                write_private(self._path, str(cycle).encode())
         return NEAR_SECONDS if usage.left < 2 * limit * GB else EVERY_SECONDS
 
     def _reminded(self, renews_at: float) -> bool:

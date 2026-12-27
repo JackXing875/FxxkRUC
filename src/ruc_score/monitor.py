@@ -30,6 +30,7 @@ from ruc_score.errors import (
 from ruc_score.login import LoginService, PendingWeChat
 from ruc_score.models import MAIN_PROGRAM, Snapshot
 from ruc_score.notify import Compose, Delivery, Notifier
+from ruc_score.notify.webpush import PhoneChannel
 from ruc_score.storage import HistoryEntry, State, StateStore
 
 log = logging.getLogger(__name__)
@@ -92,6 +93,8 @@ class Monitor:
         self.store = store or config.store()
         self.notifier = Notifier(config.notify, config.privacy.detail)
         self.login = LoginService(config, self.store)
+        self.phones: Callable[[str], dict[str, PhoneChannel]] = lambda _: {}
+        self._phone_login: dict[str, tuple[float, float]] = {}
         self.attended = attended
         """有界面可以登录：第一次登录由本人在界面上完成，不必推送链接。"""
         self.invitation: PendingWeChat | None = None
@@ -327,9 +330,14 @@ class Monitor:
 
     # ---- 通知 ----
 
-    def send(self, compose: Compose | Mapping[str, Compose]) -> dict[str, Delivery]:
+    def send(
+        self,
+        compose: Compose | Mapping[str, Compose],
+        *,
+        phones: dict[str, PhoneChannel] | None = None,
+    ) -> dict[str, Delivery]:
         """发通知，返回各个渠道收到没有。没发出去的原因，页面上也会写着。"""
-        sent = self.notifier.send(compose)
+        sent = self.notifier.send(compose, extra=phones) if phones else self.notifier.send(compose)
         if sent:
             self.undelivered = "；".join(item.error for item in sent.values() if not item.ok)
         return sent
@@ -350,10 +358,16 @@ class Monitor:
 
         每个渠道单独记账：电脑上弹出了通知，不代表手机也收到了。
         """
-        outboxes = {key: unsent.get(key, []) + changes for key in self.notifier.channels}
+        phones = self.phones("grades")
+        outboxes = {
+            key: unsent.get(key, []) + changes for key in (*self.notifier.channels, *phones)
+        }
         due = {k: v for k, v in outboxes.items() if v and v != self._announced.get(k)}
-        letters = {k: messages.grades_changed(v, previous, kept) for k, v in due.items()}
-        delivered = {key for key, item in self.send(letters).items() if item.ok}
+        letters = {
+            k: messages.grades_changed(v, previous, kept) for k, v in due.items() if k not in phones
+        }
+        sent = self.send(letters, phones={k: v for k, v in phones.items() if k in due})
+        delivered = {key for key, item in sent.items() if item.ok}
         self._announced |= {k: v for k, v in due.items() if k in delivered}
         return {k: v for k, v in due.items() if k not in delivered}
 
@@ -399,7 +413,22 @@ class Monitor:
         if self._logged_in_elsewhere(state):
             return True
         now, cooldown = self._clock(), self.config.login.cooldown_hours * 3600
-        if not self.notifier or not self.config.monitor.is_active(now):
+        if not self.config.monitor.is_active(now):
+            return False
+        # 登录链接仍只走原有渠道。手机只收到提示，按设备和这次登录单独冷却。
+        if state.session:
+            started = state.session.login_at
+            phones = self.phones("login")
+            self._phone_login = {
+                k: (stamp, sent_at)
+                for k, (stamp, sent_at) in self._phone_login.items()
+                if k in phones and stamp == started and 0 <= now - sent_at < cooldown
+            }
+            waiting = {k: v for k, v in phones.items() if k not in self._phone_login}
+            if waiting:
+                sent_push = self.send({}, phones=waiting)
+                self._phone_login.update({k: (started, now) for k, r in sent_push.items() if r.ok})
+        if not self.notifier:
             return False
         if self.attended and not state.session:  # 还没登录过，或者本人主动退出了
             return False

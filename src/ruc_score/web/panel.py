@@ -7,7 +7,9 @@
 from __future__ import annotations
 
 import base64
+import json
 import logging
+import re
 import secrets
 import time
 from dataclasses import asdict
@@ -82,6 +84,10 @@ class Panel:
         self.schedule = Schedule(monitor)
         self.token = token
         self.phones = MobileAdmin(self)
+        self.monitor.phones = self.phones.channels
+        self._traffic_lock = Lock()
+        self._traffic_event = ""
+        self._traffic_sent: set[str] = set()
         self.demo = demo
         self.shell = shell
         self.outbox = outbox
@@ -134,9 +140,32 @@ class Panel:
             self.config.home / "traffic-reminded",
             limit=lambda: self.config.traffic.remind_below,
             tell=lambda compose: self.monitor.tell(compose),
+            push=self.push_traffic,
             access=None if self.demo else CampusAccess(self.config),
             changed=self.changed,
         )
+
+    def push_traffic(self, event: str) -> bool:
+        """校园网在电脑上查询。托管时只转发一个随机事件编号，不上传账号、余额或用量。"""
+        if not isinstance(event, str) or not re.fullmatch("[0-9a-f]{24}", event):
+            raise ConfigError("低流量提醒编号无效")
+        if self.server and self.away:
+            try:
+                reply = self.server.relay(
+                    "POST", "/api/mobile/traffic", json.dumps({"event": event}).encode(), timeout=18
+                )
+                return reply.status == 200 and json.loads(reply.body) == {"ok": True}
+            except (ServerError, ValueError):
+                return False
+        with self._traffic_lock:
+            if event != self._traffic_event:
+                self._traffic_event = event
+                self._traffic_sent.clear()
+            phones = self.monitor.phones("traffic")
+            waiting = {k: v for k, v in phones.items() if k not in self._traffic_sent}
+            sent = self.monitor.send({}, phones=waiting)
+            self._traffic_sent.update(k for k, r in sent.items() if r.ok)
+            return all(r.ok for r in sent.values())
 
     def _stop_threads(self, timeout: float) -> bool:
         """返回是不是都停下来了。"""
@@ -176,6 +205,7 @@ class Panel:
     def resume(self, config: Config | None = None) -> None:
         """用保存的内容，从头开始查分和选课。"""
         self.monitor = Monitor(config or self.config, attended=True)
+        self.monitor.phones = self.phones.channels
         self.picker = Picker(self.monitor)
         self.reminder = Reminder(self.monitor)
         self.schedule = Schedule(self.monitor)
@@ -201,6 +231,8 @@ class Panel:
         found = server.latest() if server and away else None
         if found is None:
             found = view.build(self.monitor, self.picker, self.reminder, away=away)
+            if collect and not away:
+                found["monitor"]["phone_topics"] = self.phones.active_topics()
         setup = server.setup if server else None
         return {
             **found,

@@ -52,16 +52,17 @@ export default function overview(root, actions) {
     due([next, today], () => next && ['下次交作业　', link('#/timetable', [next.course, next.what, deadline(next.due)].filter(Boolean).join(' · '))]);
     totals([grades, before], () => grades?.courses.length > 0 && totalsCard(grades, before));
     const expired = account?.expires_at < Date.now() / 1000;
-    const alone = away && monitor.channels === 1 && monitor.desktop;
+    const gradeChannels = monitor.channels + Number(!!monitor.phone_topics?.includes('grades'));
+    const alone = away && gradeChannels === 1 && monitor.desktop;
     const both = server?.phase === 'left' && server.link === 'shared';
-    notes([account, expired, today, demo, alone, away, both, monitor.channels, monitor.undelivered, grades?.evaluation_pending, traffic, campus?.enabled, campus?.pause, campus?.damaged], () => [
+    notes([account, expired, today, demo, alone, away, both, gradeChannels, monitor.undelivered, grades?.evaluation_pending, traffic, campus?.enabled, campus?.pause, campus?.damaged], () => [
       account?.expiring && !lost && !needsLogin(account, monitor) && renewal(account, expired, away, actions),
       both && note('服务器上的也还在运行', '两边会互相挤掉登录，最好只留一边。', link('#/settings', '去处理')),
       grades?.evaluation_pending &&
         note('有课没评教', '成绩被教务系统藏起来了。', link(SCORE_PAGE, '去评教')),
       monitor.undelivered &&
         note('有渠道没收到上次的通知', `${monitor.undelivered}。`, link('#/settings', '检查设置')),
-      account && !demo && !monitor.channels &&
+      account && !demo && !gradeChannels &&
         note('还没设置通知', '出分只会显示在这里。', link('#/settings', '设置通知')),
       (campus?.damaged || (campus?.enabled && campus.pause)) &&
         note('校园网自动登录已暂停', campus.pause, link('#/settings', '检查账号')),
@@ -69,8 +70,8 @@ export default function overview(root, actions) {
       alone && note('手机上收不到通知', '现在只在电脑上弹，电脑关着就收不到。', link('#/settings', '加一个渠道')),
       demo && note('这是演示', '数据都是虚构的，点「立即检查」看看出分时的样子。'),
     ]);
-    courses([account?.id, monitor.channels, changes, grades, away], () =>
-      grades?.courses.length ? termSection(term, fresh) : steps(account, monitor.channels, away));
+    courses([account?.id, gradeChannels, changes, grades, away], () =>
+      grades?.courses.length ? termSection(term, fresh) : steps(account, gradeChannels, away));
     const released = grades?.courses.filter((course) => course.score) ?? [];
     const named = { ids: fresh, name: changes.every((one) => kindOf(one) === 'scored') ? '新出的' : '有更新的' };
     // 第一个学期的课上面都列着，还用不着画图

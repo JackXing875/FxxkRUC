@@ -34,7 +34,9 @@ dependencies = [
   "click>=8.1",
   "cryptography>=42",
   "flask>=3.0",
+  "http-ece>=1.2.3,<2",
   "jinja2>=3.1",
+  "py-vapid>=1.9.6,<2",
   "requests>=2.31",
   "rich>=13.7",
   "segno>=1.6",
@@ -106,4 +108,8 @@ warn_unreachable = true
 
 [[tool.mypy.overrides]] # .NET 的组件没有类型说明
 module = ["clr", "System.*", "Microsoft.*"]
+ignore_missing_imports = true
+
+[[tool.mypy.overrides]]
+module = ["http_ece", "py_vapid"]
 ignore_missing_imports = true

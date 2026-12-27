@@ -24,7 +24,8 @@ function remaining(seconds) {
   return '还剩 ' + [hours && `${hours} 小时`, minutes % 60 && `${minutes % 60} 分钟`].filter(Boolean).join(' ');
 }
 
-function nextAlert({ due, ahead, retrying }) {
+function nextAlert({ due, ahead, retrying }, monitor) {
+  if (!monitor.channels) ahead = ahead.filter((lead) => monitor.phone_topics?.includes(lead === DAY ? 'day' : 'hour'));
   if (retrying) return '部分渠道发送失败，正在重试';
   if (!ahead.length) return '没有后续提醒';
   const at = due - ahead[0];
@@ -45,8 +46,9 @@ function advice({ demo, monitor, server }, blocked) {
   if (blocked) return blocked;
   if (demo) return '这是演示，作业只保留到退出，不会发送消息。';
   const settings = h('a', { href: '#/settings' }, '设置通知');
-  if (!monitor.channels) return ['还没设置通知渠道，暂时收不到提醒。', settings];
-  if (monitor.desktop && monitor.channels === 1) return ['目前只在电脑上提醒。要在手机上收到消息，请添加微信、Bark 或邮件等渠道。', settings];
+  const phone = monitor.phone_topics?.some((key) => key === 'day' || key === 'hour');
+  if (!monitor.channels && !phone) return ['还没开启作业提醒。', settings];
+  if (!phone && monitor.desktop && monitor.channels === 1) return ['目前只在电脑上提醒。可在手机上开启系统通知，也可添加微信、Bark 或邮件等渠道。', settings];
   if (server?.phase === 'there') return '服务器会按时发送提醒，电脑可以关机。';
   return ['提醒需要 RUC-Score 在运行。休眠或关机错过的提醒，会在恢复后、截止前补发。', h('a', { href: '#/settings' }, '放到服务器上')];
 }
@@ -168,7 +170,7 @@ export function homework(root, actions, { compact = false } = {}) {
     return h('li', null, check,
       h('div', null, h('label', { for: check.id }, h('b', null, course), what && h('span', null, what)),
         h('p', { class: 'hint' }, h('time', { datetime: beijing(due).slice(0, 16) + '+08:00' }, deadline(due)),
-          !done && left > 0 && !blocked && state.monitor.channels > 0 && h('span', null, nextAlert(item)))),
+          !done && left > 0 && !blocked && (state.monitor.channels > 0 || state.monitor.phone_topics?.length > 0) && h('span', null, nextAlert(item, state.monitor)))),
       !done && h('span', { class: left <= DAY ? 'remaining soon' : 'remaining' }, remaining(left)),
       !blocked && h('div', { class: 'task-actions' },
         h('button', { class: 'quiet', id: `edit-${id}`, onclick: () => edit(item) }, '修改'),
@@ -199,8 +201,8 @@ export function homework(root, actions, { compact = false } = {}) {
       more.hidden = !items.length && !expanded;
     }
     const done = items.filter((item) => item.done);
-    hint([blocked, state.demo, state.monitor.channels, state.monitor.desktop, state.server?.phase], () => advice(state, blocked));
-    open([todo, preview, past, blocked, state.monitor.channels, Math.floor(at / 60)], () => [
+    hint([blocked, state.demo, state.monitor.channels, state.monitor.phone_topics, state.monitor.desktop, state.server?.phase], () => advice(state, blocked));
+    open([todo, preview, past, blocked, state.monitor.channels, state.monitor.phone_topics, Math.floor(at / 60)], () => [
       todo.length ? h('ul', { class: preview ? 'upcoming' : 'tasks' }, todo.map(task)) :
         !blocked && h('p', { class: 'no-tasks' }, preview ? '没有待交的作业。' : '没有待完成的作业。'),
       preview && past > 0 && h('button', { class: 'quiet overdue', onclick: () => more.click() }, `${past} 项已截止，展开处理`),

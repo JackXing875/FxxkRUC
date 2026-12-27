@@ -72,7 +72,7 @@ def create_app(panel: Panel, *, mobile: MobileGate | None = None) -> Flask:
         if needs_token and not authorized():
             return _error("请输入访问口令", 401)
         # 先在电脑上验证，再允许经 SSH 转给托管面板的专用套接字。
-        if request.endpoint in {"manage_mobile", "configure_https"} and (
+        if request.endpoint in {"manage_mobile", "configure_https", "notify_low_traffic"} and (
             panel.demo
             or (not panel.outbox and panel.config.web.host not in LOCAL_HOSTS)
             or request.remote_addr not in LOCAL_HOSTS
@@ -145,7 +145,31 @@ def create_app(panel: Panel, *, mobile: MobileGate | None = None) -> Flask:
 
     @app.post("/api/mobile/manage")
     def manage_mobile() -> Response:
-        return jsonify(panel.phones.manage(_body()))
+        body = _body()
+        data = panel.phones.manage(body)
+        if body.get("action") == "push_rules":
+            panel.reminder.hurry()
+        return jsonify(data)
+
+    @app.get("/push-worker.js")
+    def push_worker() -> Response | tuple[Response, int]:
+        return app.send_static_file("push-worker.js") if mobile else _error("只在手机入口启用", 404)
+
+    @app.post("/api/mobile/push")
+    def phone_push() -> Response | tuple[Response, int]:
+        if not mobile:
+            return _error("请在手机上设置通知", 404)
+        body = _body()
+        data = mobile.push(body, panel.config)
+        if body.get("action") in {"subscribe", "topics", "unsubscribe"}:
+            panel.reminder.hurry()
+        return jsonify(data)
+
+    @app.post("/api/mobile/traffic")
+    def notify_low_traffic() -> Response | tuple[Response, int]:
+        if not panel.outbox or mobile:
+            return _error("仅接收托管电脑的低流量提醒", 403)
+        return jsonify(ok=panel.push_traffic(_body().get("event", "")))
 
     @app.post("/api/mobile/logout")
     def end_mobile() -> Response | tuple[Response, int]:

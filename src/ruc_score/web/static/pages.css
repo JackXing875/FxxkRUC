@@ -268,6 +268,19 @@ details > :not(summary) { margin: 0 16px 16px; }
 .problem { color: var(--accent); }
 .problem a { text-decoration: underline; text-underline-offset: 4px; }
 
+
+/* 手机系统通知 */
+.push-panel, .push-panel > div, .push-options { display: grid; gap: 12px; min-width: 0; }
+.push-panel > :empty, .push-panel > div > :empty { display: none; }
+.push-panel .row, .push-options .row { gap: 8px 14px; }
+.push-choices { max-width: 520px; border-block: 1px solid var(--line); }
+.push-choices label { display: flex; align-items: center; gap: 10px; min-height: 44px; font-size: 14px; cursor: pointer; }
+.push-choices label + label { border-top: 1px solid var(--line); }
+.push-choices input { flex: none; }
+.push-choices label:has(:disabled) { cursor: default; color: var(--mute); }
+.push-choices small { margin-left: auto; color: var(--ink-2); }
+.phone-dialog .push-options { margin-block: 16px; }
+
 .phone-address, .phone-list strong { overflow-wrap: anywhere; }
 .phone-admin .group > div > :empty, .phone-admin .group > div > :has(> :only-child:empty) { display: none; }
 .phone-admin .row { gap: 8px 14px; }

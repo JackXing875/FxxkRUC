@@ -1,6 +1,7 @@
 import { api, busy, clauses, group, h, since, slot, tell, toast, when } from '../dom.js';
 import campusLogin from './campus.js';
 import mobileAccess from './mobile.js';
+import { phonePush } from './push.js';
 import whereabouts from './server.js';
 
 const DETAILS = {
@@ -42,22 +43,22 @@ function phoneSettings(root, actions) {
     location.reload();
   });
   const phone = slot(root);
+  const push = phonePush(root, actions.refresh);
   const account = slot(root);
   const notices = slot(root);
   return ({ mobile, account: student, monitor, server }) => {
-    phone(mobile, () => group('手机访问',
+    push(mobile.push);
+    phone(mobile.origin, () => group('手机访问',
       h('h3', null, '已连接到我的面板'),
       h('p', { class: 'hint phone-address' }, mobile.origin),
-      h('p', { class: 'hint' }, '只结束这台设备的访问，教务系统仍保持登录，后台任务继续运行。'),
+      h('p', { class: 'hint' }, '退出后这台设备不再收到手机通知，教务系统仍保持登录，后台任务继续运行。'),
       h('div', { class: 'row' }, h('button', { onclick: leave }, '退出此设备'))));
     account(student, () => group('教务系统',
       h('h3', null, student ? [student.name, student.id].filter(Boolean).join(' · ') : '还没有登录'),
       h('p', { class: 'hint' }, server?.phase === 'there' ? '查分、选课和作业提醒在服务器上运行。' : '请保持运行面板的设备在线。'),
       h('div', { class: 'row' }, h('button', { onclick: actions.login }, student ? '重新登录教务系统' : '登录教务系统'))));
-    notices([monitor.channels, monitor.desktop], () => group('通知和管理',
-      h('h3', null, monitor.channels ? `已启用 ${monitor.channels} 个通知渠道` : '还没设置通知渠道'),
-      monitor.desktop && monitor.channels === 1 && h('p', { class: 'hint' }, '目前只在电脑上提醒。'),
-      h('p', { class: 'hint' }, '请在电脑端管理通知渠道、校园网账号和服务器。')));
+    notices(monitor.channels, () => group('其他通知渠道',
+      h('p', { class: 'hint' }, monitor.channels ? `另外设置了 ${monitor.channels} 个通知渠道，可在电脑端管理。` : '可在电脑端添加邮件、微信等渠道。')));
   };
 }
 

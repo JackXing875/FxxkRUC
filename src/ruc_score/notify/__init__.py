@@ -23,6 +23,7 @@ from ruc_score.notify.push import (
     Webhook,
     WeCom,
 )
+from ruc_score.notify.webpush import PhoneChannel
 
 __all__ = ["CHANNELS", "Channel", "Delivery", "Message", "Notifier", "Option", "create_channel"]
 
@@ -87,20 +88,30 @@ class Notifier:
     def __bool__(self) -> bool:
         return bool(self.channels)
 
-    def send(self, compose: Compose | Mapping[str, Compose]) -> dict[str, Delivery]:
+    def send(
+        self,
+        compose: Compose | Mapping[str, Compose],
+        *,
+        extra: Mapping[str, PhoneChannel] | None = None,
+    ) -> dict[str, Delivery]:
         """并行发往所有渠道；传入 ``{渠道: compose}`` 时，只发往提到的那些。"""
         if not isinstance(compose, Mapping):
             compose = dict.fromkeys(self.channels, compose)
         chosen = {key: channel for key, channel in self.channels.items() if key in compose}
-        if not chosen:
+        phones = extra or {}
+        if not chosen and not phones:
             return {}
-        with ThreadPoolExecutor(max_workers=len(chosen)) as pool:
+        with ThreadPoolExecutor(max_workers=len(chosen) + len(phones)) as pool:
             jobs = {k: pool.submit(self._deliver, c, compose[k]) for k, c in chosen.items()}
+            jobs.update({k: pool.submit(self._deliver, phone) for k, phone in phones.items()})
             return {key: job.result() for key, job in jobs.items()}
 
-    def _deliver(self, channel: Channel, compose: Compose) -> Delivery:
+    def _deliver(self, channel: Channel | PhoneChannel, compose: Compose | None = None) -> Delivery:
         try:
-            channel.send(compose(channel.detail or self.detail))
+            if isinstance(channel, PhoneChannel):
+                channel.send()
+            elif compose:
+                channel.send(compose(channel.detail or self.detail))
         except RucScoreError as exc:
             log.warning("通知发送失败：%s", exc)
             return Delivery(channel.label, str(exc))

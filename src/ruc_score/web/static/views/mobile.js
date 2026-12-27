@@ -2,6 +2,7 @@
 import { api, busy, confirm, group, h, slot, tell, toast, when } from '../dom.js';
 
 import { certificate, deploy } from './https.js';
+import { pushChoices, pushSummary } from './push.js';
 
 const hint = (...parts) => h('p', { class: 'hint' }, parts);
 const row = (...parts) => h('div', { class: 'row' }, parts);
@@ -92,6 +93,9 @@ function manage(panel, remote) {
         '只显示这一次，请保存到密码管理器。旧口令、二维码和所有手机登录已失效。');
       if (action === 'disable') toast('手机入口已关闭，请同时移除 Caddy 中的站点');
       if (action === 'revoke') toast('已退出这台设备');
+      if (action === 'push_rules') toast('已保存这台设备的通知范围');
+      if (action === 'push_test') toast('推送服务已接受，请在这台设备上查看通知');
+      if (action === 'push_remove') toast('已移除这台设备的推送订阅');
     } catch (error) {
       if (seq !== revision || !panel.isConnected) return;
       if (probe) showCertificate(null, () => hint('证书及代理状态待核对'));
@@ -217,8 +221,10 @@ function deviceList(devices, run, refresh) {
           [`${when(login)} ${paired ? '扫码' : '口令'}登录。只有这一次登录会失效，其他设备仍可使用。`], '退出设备')) await run('revoke', { id });
       };
       return h('li', null, h('div', null, h('strong', null, name),
-        hint(`${when(login)} ${paired ? '扫码' : '口令'}登录 · 最近使用 ${when(last)}`)),
-        row(button('改名', () => rename(device, run), 'quiet'), button('退出', revoke, 'quiet')));
+        hint(`${when(login)} ${paired ? '扫码' : '口令'}登录 · 最近使用 ${when(last)}`),
+        device.push && hint(pushSummary(device.push))),
+        row(device.push && button('通知权限', () => permissions(device, run), 'quiet'),
+          button('改名', () => rename(device, run), 'quiet'), button('退出', revoke, 'quiet')));
     })) : hint('暂无已登录的设备。每个浏览器单独计为一台。'),
   ];
 }
@@ -229,6 +235,29 @@ function dialogBox(label, ...content) {
   document.body.append(modal);
   modal.showModal();
   return modal;
+}
+
+function permissions({ id, name, push }, run) {
+  const modal = dialogBox('通知权限 · ' + name,
+    hint('手机需要先同意系统授权。只发送两端都勾选的提醒，取消全部勾选即可暂停。'),
+    push.sent ? hint('上次提交成功 · ' + when(push.sent)) : null,
+    push.problem && h('p', { class: 'problem' }, push.problem),
+    pushChoices(push, true, async (topics) => {
+      modal.close();
+      await run('push_rules', { id, topics });
+    }),
+    row(button('取消', () => modal.close()),
+      push.subscribed && push.allowed.some((t) => push.wanted.includes(t)) &&
+        button('发送测试通知', async () => {
+          modal.close();
+          await run('push_test', { id });
+        }),
+      push.subscribed && button('移除订阅', async () => {
+        modal.close();
+        if (await confirm('移除推送订阅', ['手机仍保持登录。恢复推送时，需要在手机上重新开启通知。'], '移除')) {
+          await run('push_remove', { id });
+        }
+      }, 'quiet')));
 }
 
 function rename({ id, name }, run) {

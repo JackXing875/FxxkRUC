@@ -42,6 +42,11 @@ from ruc_score.remote.ssh import Address, Connection, Key
 from ruc_score.web.app import create_app
 from ruc_score.web.panel import Panel
 
+# 测试夹具会清理 GITHUB_* 环境变量，和 SSH 测试地址一样要在收集用例时读取。
+HOSTED = (
+    os.environ.get("GITHUB_ACTIONS") == "true"
+    and os.environ.get("RUNNER_ENVIRONMENT") == "github-hosted"
+)
 SERVER = os.environ.get("RUC_SCORE_TEST_SERVER", "")
 PASSWORD = os.environ.get("RUC_SCORE_TEST_PASSWORD", "")
 KEY_FILE = os.environ.get("RUC_SCORE_TEST_KEY", "")
@@ -142,11 +147,7 @@ def _check_local_caddy(
     admin: Admin, computer: Computer, target: str, monkeypatch: pytest.MonkeyPatch, tmp: Path
 ) -> None:
     """仅限 GitHub 的一次性本机虚拟机。绑定回环高端口，签发临时内网证书，拒绝提交以验证回滚。"""
-    if (
-        os.environ.get("GITHUB_ACTIONS") != "true"
-        or os.environ.get("RUNNER_ENVIRONMENT") != "github-hosted"
-        or admin.connection.address.host != "127.0.0.1"
-    ):
+    if not HOSTED or admin.connection.address.host != "127.0.0.1":
         return
     admin.sh(
         "test ! -e /etc/ruc-score-caddy && test ! -e /etc/systemd/system/ruc-score-caddy.service"
@@ -197,6 +198,10 @@ def _check_local_caddy(
                         http.trust_env = False
                         reply = http.get(origin + "/api/state", verify=str(cert), timeout=2)
                         if reply.status_code == 401:
+                            worker = http.get(
+                                origin + "/push-worker.js", verify=str(cert), timeout=2
+                            )
+                            assert worker.ok and b"showNotification" in worker.content
                             received.append(reply.headers.get("X-RUC-Entrance"))
                             break
             except requests.RequestException:
@@ -274,6 +279,7 @@ def test_from_start_to_end(
         )
         assert enabled["listening"] and not (config.home / "mobile.json").exists()
         assert admin.sh(f"stat -c %a {HOME}/.local/share/ruc-score/data/mobile.json") == "600"
+        assert computer.panel.push_traffic("a" * 24)
         _check_local_caddy(admin, computer, enabled["target"], monkeypatch, tmp_path)
         disabled = computer.do(path, {"action": "disable", "target": enabled["target"]})
         assert disabled["target"] == current["target"] and "origin" not in disabled

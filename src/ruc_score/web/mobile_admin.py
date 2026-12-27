@@ -8,6 +8,7 @@ from typing import TYPE_CHECKING, Any
 
 from ruc_score.errors import ConfigError
 from ruc_score.mobile import DEFAULT_PORT, FILE, Mobile, check_site, digest
+from ruc_score.notify.webpush import PhoneChannel
 from ruc_score.storage import delete, file_lock
 from ruc_score.web.mobile import MobileGate
 
@@ -57,6 +58,14 @@ class MobileAdmin:
             raise ConfigError(f"无法监听本机端口 {item.port}，请检查是否已被占用") from None
         self._gate = gate
 
+    def active_topics(self) -> list[str]:
+        gate = self._gate
+        return gate.active_topics() if gate else []
+
+    def channels(self, topic: str) -> dict[str, PhoneChannel]:
+        gate = self._gate
+        return gate.channels(topic) if gate else {}
+
     def _finish(self) -> None:
         if self._pending:
             self._pending.cancel()
@@ -98,7 +107,7 @@ class MobileAdmin:
         if not isinstance(action, str):
             raise ConfigError("请选择手机管理操作")
         try:
-            if action in {"pair", "check"}:
+            if action in {"pair", "check", "push_test"}:
                 # 网络慢时仍然可以退出设备、关闭入口。往返后再次核对目标。
                 with self._lock:
                     item = Mobile.load(self.home)
@@ -107,7 +116,13 @@ class MobileAdmin:
                         raise ConfigError("请先启动手机入口")
                     if body.get("target") != self._target(item):
                         raise ConfigError("手机入口已变更，请刷新")
-                    self._certificate = None
+                    if action != "push_test":
+                        self._certificate = None
+                if action == "push_test":
+                    if self.panel.away:
+                        raise ConfigError("面板正在搬迁，请刷新")
+                    gate.test_push(str(body.get("id", "")))
+                    return self.manage({"action": "status"})
                 info = check_site(item, gate.entrance)
                 with self._lock, file_lock(self.home / "mobile.lock"):
                     if gate is not self._gate or item != Mobile.load(self.home):

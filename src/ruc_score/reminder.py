@@ -108,7 +108,10 @@ class Reminder:
         """
         now = self.monitor.now()
         waiting = [item for item in self.items() if item.due > now and not item.done]
-        channels = set(self.monitor.notifier.channels)
+        regular = set(self.monitor.notifier.channels)
+        phones = {DAY: self.monitor.phones("day"), HOUR: self.monitor.phones("hour")}
+        channels = {lead: regular | set(phones[lead]) for lead in LEADS}
+        push = {}
         letters: dict[str, list[Homework]] = {}
         late = []
         next_at = now + IDLE_SECONDS
@@ -117,20 +120,31 @@ class Reminder:
             ahead = [item.due - lead for lead in item.ahead if item.due - lead > now]
             next_at = min([next_at, *ahead])
             missed = [lead for lead in item.ahead if item.due - lead <= now]
-            if not missed or not channels:
+            if not missed:
                 continue
             lead = min(missed)
+            if not channels[lead]:
+                continue
             key = (item.id, item.due, lead)
             told = self._told.setdefault(key, set())
             told.update(name for name, sent in item.delivered.items() if sent == lead)
-            for name in channels - told:
-                letters.setdefault(name, []).append(item)
+            for name in channels[lead] - told:
+                phone = phones[lead].get(name)
+                if phone:
+                    # 不能把一天前的提醒堆到下一次提醒，也不要在截止后送达。
+                    until = item.due - (HOUR if lead == DAY else 0)
+                    phone.ttl = min(phone.ttl, int(until - now))
+                    push[name] = phone
+                else:
+                    letters.setdefault(name, []).append(item)
             late.append((item, key))
 
-        sent = self.monitor.send({k: messages.homework_due(v, now) for k, v in letters.items()})
+        sent = self.monitor.send(
+            {k: messages.homework_due(v, now) for k, v in letters.items()}, phones=push
+        )
         delivered = {name for name, result in sent.items() if result.ok}
         for _, key in late:
-            self._told[key].update(delivered)
+            self._told[key].update(delivered & channels[key[2]])
         if any(self._told[key] for _, key in late):
             self._settle(late, channels)
         failed = any(not result.ok for result in sent.values())
@@ -141,7 +155,7 @@ class Reminder:
         return max(0.0, next_at - self.monitor.now())
 
     def _settle(
-        self, late: list[tuple[Homework, tuple[str, float, int]]], channels: set[str]
+        self, late: list[tuple[Homework, tuple[str, float, int]]], channels: dict[int, set[str]]
     ) -> None:
         """按渠道记下已送达的提醒。保存失败时先留在内存里，避免下一轮重复发送。"""
         with self.store.update() as notebook:
@@ -151,7 +165,7 @@ class Reminder:
                 if not item or item.owner != old.owner or item.due != old.due or item.done:
                     continue
                 lead = key[2]
-                if channels <= self._told[key]:
+                if channels[lead] <= self._told[key]:
                     item.settled = [one for one in LEADS if one >= lead]
                     item.delivered.clear()
                 else:

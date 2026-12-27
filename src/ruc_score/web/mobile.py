@@ -5,7 +5,8 @@ from __future__ import annotations
 import secrets
 import time
 from collections import deque
-from dataclasses import dataclass
+from dataclasses import dataclass, field
+from functools import partial
 from math import ceil
 from pathlib import Path
 from threading import Lock
@@ -15,8 +16,10 @@ from typing import Any
 import segno
 from flask import Response, jsonify, request
 
-from ruc_score.errors import ConfigError
+from ruc_score.config import Config
+from ruc_score.errors import ConfigError, NotifyError
 from ruc_score.mobile import Mobile, digest
+from ruc_score.notify.webpush import TOPICS, PhoneChannel, Preferences, Sender, Subscription, topics
 
 COOKIE = "__Host-ruc-mobile"
 LIFETIME = 30 * 86400
@@ -50,6 +53,7 @@ ALLOWED = {
     "submit_password",
     "submit_saved",
     "end_mobile",
+    "phone_push",
 }
 
 
@@ -64,6 +68,7 @@ class Device:
     start: float
     last: float
     paired: bool
+    push: Preferences = field(default_factory=Preferences)
 
 
 @dataclass
@@ -98,6 +103,7 @@ class MobileGate:
         self._epoch = wall_clock() - time.monotonic()
         self.entrance = secrets.token_hex(16)  # 公开标识，只用来核对 HTTPS 代理指向
         self._sessions: dict[str, Device] = {}
+        self._sender: Sender | None = None
         self._ticket: Ticket | None = None
         self._failed: deque[tuple[float, str]] = deque()
 
@@ -153,12 +159,18 @@ class MobileGate:
                     self._ticket = None
             elif action == "revoke_all":
                 self._clear()
-            elif action in {"revoke", "rename"}:
+            elif action in {"revoke", "rename", "push_rules", "push_remove"}:
                 key = next((k for k, v in self._sessions.items() if v.id == body.get("id")), None)
                 if not key:
                     raise ConfigError("该设备已退出，请刷新列表")
                 if action == "revoke":
                     del self._sessions[key]
+                elif action == "push_rules":
+                    self._sessions[key].push.allowed = topics(body.get("topics"))
+                elif action == "push_remove":
+                    pref = self._sessions[key].push
+                    pref.subscription = None
+                    pref.sent, pref.problem = 0, ""
                 else:
                     name = body.get("name")
                     if (
@@ -180,10 +192,124 @@ class MobileGate:
                     "login": int(self._epoch + d.start),
                     "last": int(self._epoch + d.last),
                     "paired": d.paired,
+                    "push": d.push.view(),
                 }
                 for d in reversed(self._sessions.values())
             ]
             return extra
+
+    def _device(self, device: Device) -> bool:
+        if not self._active():
+            return False
+        self._prune(time.monotonic())
+        return any(current is device for current in self._sessions.values())
+
+    def active_topics(self) -> list[str]:
+        with self._lock:
+            if not self._sender or not self._active():
+                return []
+            self._prune(time.monotonic())
+            return [t for t in TOPICS if any(d.push.accepts(t) for d in self._sessions.values())]
+
+    def test_push(self, device_id: str) -> None:
+        with self._lock:
+            device = next((d for d in self._sessions.values() if d.id == device_id), None)
+            if not device:
+                raise ConfigError("该设备已退出，请刷新列表")
+            sub = device.push.subscription
+        self._deliver(device, sub, "test", 60)
+
+    def channels(self, topic: str) -> dict[str, PhoneChannel]:
+        with self._lock:
+            if not self._sender or not self._active():
+                return {}
+            self._prune(time.monotonic())
+            return {
+                f"phone-{topic}-{device.id}": PhoneChannel(
+                    partial(self._deliver, device, device.push.subscription, topic)
+                )
+                for device in self._sessions.values()
+                if device.push.accepts(topic)
+            }
+
+    def push(self, body: dict[str, Any], config: Config) -> dict[str, Any]:
+        """手机只操作当前 Cookie 对应的设备。两端各自保存选择，发送时取交集。"""
+        with self._lock:
+            device = self._sessions.get(request.cookies.get(COOKIE, ""))
+            if not device or not self._device(device):
+                raise ConfigError("手机登录已失效，请重新配对")
+            pref = device.push
+            action = body.get("action")
+            if action == "unsubscribe":
+                pref.subscription = None
+                pref.sent, pref.problem = 0, ""
+                return pref.view()
+            if action == "status":
+                if not self._sender:
+                    self._sender = Sender(config, self.settings.origin)
+                return {**pref.view(), "key": self._sender.public}
+            if action == "subscribe":
+                if not self._sender or body.get("key") != self._sender.public:
+                    raise ConfigError("手机通知密钥已变更，请刷新后重试")
+                if not pref.allowed:
+                    raise ConfigError("电脑端已暂停这台设备的通知")
+                sub = Subscription.read(body.get("subscription"))
+                if any(
+                    d is not device
+                    and d.push.subscription
+                    and d.push.subscription.endpoint == sub.endpoint
+                    for d in self._sessions.values()
+                ):
+                    raise ConfigError("该订阅已绑定其他登录，请在电脑上退出旧设备")
+                if sub != pref.subscription:
+                    pref.subscription = sub
+                    pref.sent, pref.problem = 0, ""
+            elif action == "topics":
+                pref.wanted = topics(body.get("topics"))
+            elif action != "test":
+                raise ConfigError("没有这项通知操作")
+            if action != "test":
+                return pref.view()
+            subscription = pref.subscription
+        self._deliver(device, subscription, "test", 60)
+        with self._lock:
+            return pref.view()
+
+    def _deliver(self, device: Device, sub: Subscription | None, topic: str, ttl: int) -> None:
+        with self._lock:
+            pref, sender = device.push, self._sender
+            now = time.monotonic()
+            if not sub or not sender or not self._device(device) or pref.subscription is not sub:
+                raise NotifyError("这台设备已退出或取消手机通知")
+            if now < pref.retry_at:
+                raise NotifyError("手机推送服务正在限流，请稍后重试")
+            if topic == "test":
+                if not any(pref.accepts(t) for t in pref.allowed):
+                    raise ConfigError("请先启用至少一种通知")
+                if now < pref.next_test:
+                    raise ConfigError("刚发过测试通知，请稍等 30 秒")
+                pref.next_test = now + 30
+            elif not pref.accepts(topic):
+                return
+            ttl = min(ttl, int(device.start + LIFETIME - now), int(device.last + IDLE - now))
+        # 慢网络不占用设备锁。若中途已重新订阅，旧请求不能清除新订阅。
+        try:
+            status = sender.deliver(sub, topic, max(0, ttl))
+            problem = "" if 200 <= status < 300 else f"手机推送服务返回 HTTP {status}"
+        except NotifyError as exc:
+            status, problem = 0, str(exc)
+        with self._lock:
+            if pref.subscription is sub:
+                if status in (404, 410):
+                    pref.subscription = None
+                    problem = "订阅已失效，请在手机上重新开启通知"
+                if status == 429:
+                    pref.retry_at = time.monotonic() + 300
+                pref.problem = problem
+                if not problem:
+                    pref.sent = int(wall_clock())
+        if problem:
+            raise NotifyError(problem)
 
     def _proxy(self) -> bool:
         headers = request.headers
@@ -207,7 +333,7 @@ class MobileGate:
                 and request.headers.get("Origin") != self.settings.origin
             ):
                 return _error("请从手机入口的原页面操作", 403)
-            if request.endpoint in {"index", "static", "auth"}:
+            if request.endpoint in {"index", "static", "auth", "push_worker"}:
                 return None
             now = time.monotonic()
             self._prune(now)
@@ -293,7 +419,17 @@ class MobileGate:
             )
             if key in data
         }
-        result["mobile"] = {"origin": self.settings.origin}
+        with self._lock:
+            device = self._sessions.get(request.cookies.get(COOKIE, ""))
+            if "monitor" in result:
+                enabled = (
+                    [t for t in device.push.allowed if device.push.accepts(t)] if device else []
+                )
+                result["monitor"] = {**result["monitor"], "phone_topics": enabled}
+            result["mobile"] = {
+                "origin": self.settings.origin,
+                "push": device.push.view() if device else None,
+            }
         server = data.get("server")
         if managed:
             result["server"] = {"phase": "there", "link": "ok"}
