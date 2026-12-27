@@ -187,8 +187,10 @@ def _check_local_caddy(
     ca = "/var/lib/ruc-score-caddy/caddy/pki/authorities/local/root.crt"
     cert = tmp / "ca.pem"
     received = []
+    progress: list[str] = []
 
     def reject() -> bool:
+        stage = "未找到临时根证书"
         for _ in range(30):
             try:
                 pem = admin.sh(f"if test -f {ca}; then cat {ca}; fi")
@@ -197,6 +199,7 @@ def _check_local_caddy(
                     with requests.Session() as http:
                         http.trust_env = False
                         reply = http.get(origin + "/api/state", verify=str(cert), timeout=2)
+                        stage = f"面板 HTTP {reply.status_code}"
                         if reply.status_code == 401:
                             worker = http.get(
                                 origin + "/push-worker.js", verify=str(cert), timeout=2
@@ -204,16 +207,36 @@ def _check_local_caddy(
                             assert worker.ok and b"showNotification" in worker.content
                             received.append(reply.headers.get("X-RUC-Entrance"))
                             break
-            except requests.RequestException:
-                pass
+            except requests.RequestException as exc:
+                stage = type(exc).__name__
+                if isinstance(exc, requests.exceptions.SSLError):
+                    stage += " " + str(exc)[:180]
             time.sleep(0.5)
+        if not received:
+            # 只读服务状态和固定错误关键词，不打印站点配置、请求头和日志原文。
+            progress.append(stage)
+            progress.append(
+                admin.sh(
+                    "systemctl show ruc-score-caddy.service "
+                    "-p ActiveState -p SubState -p Result -p ExecMainStatus -p NRestarts; "
+                    "journalctl -u ruc-score-caddy.service -o cat -n 30 --no-pager | "
+                    "grep -Eio 'permission denied|no such file|read-only file system|"
+                    "address already in use|failed to set up|unknown directive|"
+                    "certificate obtained successfully|server running|failed to load|"
+                    "unable to open|invalid argument|operation not permitted' "
+                    "| sort -u || true"
+                )
+            )
         return False
 
     with monkeypatch.context() as patch:
         patch.setattr(https, "files", lambda _: tmp)
-        with pytest.raises(ServerError, match="已回滚"):
-            https.execute(admin.connection, plan, verify=reject)
-    assert received == [config["entrance"]], "没有从临时 HTTPS 站点收到面板认证提示"
+        with pytest.raises(ServerError) as rejected:
+            https.execute(admin.connection, plan, note=progress.append, verify=reject)
+    # 必须是主动拒绝成功运行的站点。下载、配置和启动阶段提前失败也会回滚。
+    outcome = "\n".join(progress)
+    assert "未通过 HTTPS 和配对验证，已回滚本次更改" in str(rejected.value), outcome
+    assert received == [config["entrance"]], outcome
     admin.sh(
         "test ! -e /etc/ruc-score-caddy && test ! -e /etc/systemd/system/ruc-score-caddy.service"
     )
