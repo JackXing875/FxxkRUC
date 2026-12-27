@@ -19,7 +19,7 @@ from flask import Response, jsonify, request
 from ruc_score.config import Config
 from ruc_score.errors import ConfigError, NotifyError
 from ruc_score.mobile import Mobile, digest
-from ruc_score.notify.webpush import TOPICS, PhoneChannel, Sender, Subscription, topics
+from ruc_score.notify.webpush import TOPICS, PhoneChannel, PushCheck, Sender, Subscription, topics
 from ruc_score.web.devices import IDLE, LIFETIME, LIMIT, Device, DeviceStore
 
 log = logging.getLogger(__name__)
@@ -28,6 +28,7 @@ COOKIE = "__Host-ruc-mobile"
 TOUCH_INTERVAL = 60
 WINDOW = 300
 PAIR_LIFE = 120
+PAIR_ALPHABET = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789"  # 避开 I、O、0、1
 # 专门列出开放的视图。后续新增的桌面管理功能默认不对外提供。
 ALLOWED = {
     "state",
@@ -55,6 +56,7 @@ ALLOWED = {
     "submit_saved",
     "end_mobile",
     "phone_push",
+    "phone_receipt",
 }
 
 
@@ -70,7 +72,9 @@ def _cookie_digest() -> str:
 class Ticket:
     id: str
     verifier: str
+    manual: str
     expires: float
+    failures: int = 0
 
 
 def _device_name() -> str:
@@ -122,8 +126,7 @@ class MobileGate:
             return
         for device in self._sessions.values():
             if device.push.subscription:
-                device.push.subscription = None
-                device.push.problem = "手机通知密钥已变更或不可用，请检查密钥后重新开启通知"
+                device.push.replace(None, "手机通知密钥已变更或不可用，请检查密钥后重新开启通知")
         self._dirty = True
 
     def _save(self) -> None:
@@ -190,7 +193,13 @@ class MobileGate:
                 url = f"{self.settings.origin}/#/pair/{token}"
                 qr = segno.make(url, error="m", micro=False)
                 extra["qr"] = qr.png_data_uri(scale=6, border=4)
-                self._ticket = Ticket(secrets.token_hex(12), digest(token), now + PAIR_LIFE)
+                # 主屏幕应用可能与扫码浏览器不共享登录。两种凭据只在本次响应给出，
+                # 共用一个限时名额，任一成功即同时作废。
+                manual = "".join(secrets.choice(PAIR_ALPHABET) for _ in range(16))
+                extra["pair_code"] = "-".join(manual[i : i + 4] for i in range(0, 16, 4))
+                self._ticket = Ticket(
+                    secrets.token_hex(12), digest(token), digest(manual), now + PAIR_LIFE
+                )
             elif action == "cancel":
                 if self._ticket and self._ticket.id == body.get("id"):
                     self._ticket = None
@@ -206,9 +215,7 @@ class MobileGate:
                 elif action == "push_rules":
                     self._sessions[key].push.allowed = topics(body.get("topics"))
                 elif action == "push_remove":
-                    pref = self._sessions[key].push
-                    pref.subscription = None
-                    pref.sent, pref.problem = 0, ""
+                    self._sessions[key].push.replace(None)
                 else:
                     name = body.get("name")
                     if (
@@ -232,6 +239,7 @@ class MobileGate:
                     "last": int(self._epoch + d.last),
                     "expires": int(self._epoch + min(d.last + IDLE, d.start + LIFETIME)),
                     "paired": d.paired,
+                    "manual": d.manual,
                     "push": d.push.view(),
                 }
                 for d in reversed(self._sessions.values())
@@ -290,8 +298,7 @@ class MobileGate:
             pref = device.push
             action = body.get("action")
             if action == "unsubscribe":
-                pref.subscription = None
-                pref.sent, pref.problem = 0, ""
+                pref.replace(None)
                 self._save()
                 return pref.view()
             if action == "status":
@@ -312,8 +319,7 @@ class MobileGate:
                 ):
                     raise ConfigError("该订阅已绑定其他登录，请在电脑上退出旧设备")
                 if sub != pref.subscription:
-                    pref.subscription = sub
-                    pref.sent, pref.problem = 0, ""
+                    pref.replace(sub)
             elif action == "topics":
                 pref.wanted = topics(body.get("topics"))
             elif action != "test":
@@ -326,7 +332,18 @@ class MobileGate:
         with self._lock:
             return pref.view()
 
+    def receipt(self, code: Any) -> None:
+        with self._lock:
+            device = self._sessions.get(_cookie_digest())
+            if not device or not self._device(device):
+                raise ConfigError("本次测试已失效")
+            pref = device.push
+            if not pref.subscription or not pref.check or not pref.check.confirm(code):
+                raise ConfigError("本次测试已失效")
+            self._save()
+
     def _deliver(self, device: Device, sub: Subscription | None, topic: str, ttl: int) -> None:
+        receipt = ""
         with self._lock:
             pref, sender = device.push, self._sender
             now = time.monotonic()
@@ -340,23 +357,36 @@ class MobileGate:
                 if now < pref.next_test:
                     raise ConfigError("刚发过测试通知，请稍等 30 秒")
                 pref.next_test = now + 30
+                receipt = secrets.token_hex(16)
+                pref.check = PushCheck(int(wall_clock()), digest(receipt))
                 self._save()
             elif not pref.accepts(topic):
                 return
             ttl = min(ttl, int(device.start + LIFETIME - now), int(device.last + IDLE - now))
         # 慢网络不占用设备锁。若中途已重新订阅，旧请求不能清除新订阅。
         try:
-            status = sender.deliver(sub, topic, max(0, ttl))
+            if receipt:
+                status = sender.deliver(sub, topic, max(0, ttl), receipt)
+            else:
+                status = sender.deliver(sub, topic, max(0, ttl))
             problem = "" if 200 <= status < 300 else f"手机推送服务返回 HTTP {status}"
         except NotifyError as exc:
             status, problem = 0, str(exc)
         with self._lock:
             if pref.subscription is sub and self._device(device):
                 if status in (404, 410):
-                    pref.subscription = None
+                    pref.replace(None)
                     problem = "订阅已失效，请在手机上重新开启通知"
                 if status == 429:
                     pref.retry_at = time.monotonic() + 300
+                if (
+                    problem
+                    and receipt
+                    and pref.check
+                    and not pref.check.confirmed
+                    and pref.check.verifier == digest(receipt)
+                ):
+                    pref.check = None
                 pref.problem = problem
                 if not problem:
                     pref.sent = int(wall_clock())
@@ -397,6 +427,8 @@ class MobileGate:
                 return response, status
             if request.endpoint not in ALLOWED:
                 return _error("请在电脑端管理这项设置", 403)
+            if request.endpoint == "phone_receipt":
+                return None  # 后台回执不延长闲置时间。
             self._sessions[key].last = now
             # 页面会频繁轮询。仅合并最近使用时间，登录和权限变化总是立即保存。
             self._dirty = True
@@ -413,7 +445,10 @@ class MobileGate:
         if self._ticket and self._ticket.expires <= now:
             self._ticket = None
 
-    def login(self, code: str, *, pair: bool = False) -> Response | tuple[Response, int]:
+    def login(
+        self, code: str, *, pair: bool = False, manual: bool = False
+    ) -> Response | tuple[Response, int]:
+        pair = pair or manual
         client = request.headers.get("X-RUC-Client", "")[:64]
         with self._lock:
             if not self._active():
@@ -428,12 +463,25 @@ class MobileGate:
             self._prune(now)
             ticket = self._ticket if pair else None
             expected = ticket.verifier if ticket else self.settings.verifier
+            if manual and ticket:
+                expected = ticket.manual
+                if code.isascii():
+                    code = code.replace("-", "").replace(" ", "").upper()
             if (
                 (pair and not ticket)
+                or (manual and ticket and ticket.failures >= 5)
                 or not code.isascii()
                 or not secrets.compare_digest(digest(code), expected)
             ):
                 self._failed.append((now, client))
+                if manual:
+                    if ticket:
+                        ticket.failures += 1
+                    return _error(
+                        "配对码不正确、已使用或已失效，请核对或在电脑上重新生成",
+                        401,
+                        "pair_expired",
+                    )
                 if pair:
                     return _error("二维码已失效或已使用，请在电脑上重新生成", 401, "pair_expired")
                 return _error("手机访问口令不对", 401)
@@ -444,7 +492,9 @@ class MobileGate:
                 del self._sessions[min(self._sessions, key=lambda key: self._sessions[key].last)]
             key = secrets.token_urlsafe(32)
             number = ticket.id if ticket else secrets.token_hex(12)
-            self._sessions[digest(key)] = Device(number, _device_name(), now, now, pair)
+            self._sessions[digest(key)] = Device(
+                number, _device_name(), now, now, pair, manual=manual
+            )
             self._save()
         response = jsonify(ok=True)
         response.set_cookie(

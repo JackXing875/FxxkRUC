@@ -2,7 +2,7 @@
 import { api, busy, confirm, group, h, slot, tell, toast, when } from '../dom.js';
 
 import { certificate, deploy } from './https.js';
-import { pushChoices, pushSummary } from './push.js';
+import { checkSummary, pushChoices, pushSummary } from './push.js';
 
 const hint = (...parts) => h('p', { class: 'hint' }, parts);
 const row = (...parts) => h('div', { class: 'row' }, parts);
@@ -45,6 +45,7 @@ function manage(panel, remote) {
 
   let target, pending, timer, countdown;
   let working = false;
+  let awaitingReceipt = false;
   let revision = 0;
   const refresh = () => run('status');
 
@@ -54,7 +55,7 @@ function manage(panel, remote) {
       if (!panel.isConnected) return;
       if (document.hidden) poll();
       else refresh();
-    }, pending ? 2300 : 20000);
+    }, pending || awaitingReceipt ? 2300 : 20000);
   }
 
   async function run(action, fields = {}) {
@@ -80,6 +81,7 @@ function manage(panel, remote) {
       if (!data.target) throw new Error('请先把运行面板的程序更新到支持手机配对的版本。');
       if (action !== 'status' || target !== data.target || notice.className === 'problem') tell(notice, '');
       target = data.target;
+      awaitingReceipt = data.devices?.some((device) => device.push?.check?.waiting);
       draw(data);
       if (probe) tell(notice, 'HTTPS 证书有效，已连到当前面板，未登录访问会被拦截。');
       if (action === 'deploy') {
@@ -90,7 +92,7 @@ function manage(panel, remote) {
       if (action === 'config' && data.caddyfile) showSecret('Caddy 站点配置', data.caddyfile,
         '包含代理密钥。请将整段保存为 Caddyfile.mobile，按部署说明安装并重载 Caddy。不要分享或截图。');
       if (action === 'rotate' && data.code) showSecret('新的手机访问口令', data.code,
-        '只显示这一次，请保存到密码管理器。旧口令、二维码和所有手机登录已失效。');
+        '只显示这一次，请保存到密码管理器。旧口令、配对码和所有手机登录已失效。');
       if (action === 'disable') toast('手机入口已关闭，请同时移除 Caddy 中的站点');
       if (action === 'revoke') toast('已退出这台设备');
       if (action === 'push_rules') toast('已保存这台设备的通知范围');
@@ -115,7 +117,7 @@ function manage(panel, remote) {
     showCertificate([data.certificate, listening], () => listening &&
       (certificate(data.certificate) || hint('证书尚未验证。点「检查连接」查看签发者和有效期。')));
     const disable = async () => {
-      if (await confirm('关闭手机访问', ['所有手机会退出，旧口令和二维码失效。查分、作业提醒和教务系统登录不受影响。', '请同时移除 Caddy 中的站点。'], '关闭入口')) await run('disable');
+      if (await confirm('关闭手机访问', ['所有手机会退出，旧口令和配对码失效。查分、作业提醒和教务系统登录不受影响。', '请同时移除 Caddy 中的站点。'], '关闭入口')) await run('disable');
     };
     setup([target, origin, listening, broken, port], () => {
       if (broken) return [hint('手机配置损坏，请清除后重新开启。'), button('清除手机配置', disable)];
@@ -138,7 +140,7 @@ function manage(panel, remote) {
     if (data.qr && data.pending) showQR(data);
     else if (data.pending && !pending) {
       // 另一窗口生成的码、刷新后丢失的码都不能再读出。
-      pairing.replaceChildren(row(hint('有一张配对码等待使用。生成新码会替换它。'),
+      pairing.replaceChildren(row(hint('有一组配对码等待使用。生成新码会替换它。'),
         button('取消配对', () => run('cancel', { id: data.pending }), 'quiet')));
     } else if (!data.pending) pairing.replaceChildren();
     list([target, data.devices], () => listening && deviceList(data.devices, run, refresh));
@@ -153,7 +155,7 @@ function manage(panel, remote) {
     pending = undefined;
   }
 
-  function showQR({ qr, pending: id, seconds }) {
+  function showQR({ qr, pending: id, seconds, pair_code: code }) {
     if (!/^data:image\/png;base64,[\w+/=]+$/.test(qr)) throw new Error('配对码格式有误，请重新生成');
     removeQR();
     pending = id;
@@ -163,13 +165,17 @@ function manage(panel, remote) {
     pairing.append(h('div', { class: 'pair-code' },
       h('img', { src: qr, alt: '一次性手机配对二维码', draggable: 'false' }),
       h('div', null, time, hint('用手机相机扫码，在打开的页面点「配对此设备」。只能用一次，请勿转发。'),
+        code && h('details', { class: 'manual-pair' },
+          h('summary', null, '手动输入配对码'),
+          h('code', null, code),
+          hint('主屏幕应用要求登录时，在手机上输入上方配对码。与二维码共用一次机会，无需重置口令。')),
         row(button('取消配对', cancel), button('换一张', () => run('pair'), 'quiet')))));
     const tick = () => {
       const remaining = Math.ceil((expires - Date.now()) / 1000);
       if (!panel.isConnected || remaining <= 0) {
         removeQR();
         if (panel.isConnected) refresh();
-      } else tell(time, `等待扫码 · ${remaining} 秒后失效`);
+      } else tell(time, `等待配对 · ${remaining} 秒后失效`);
     };
     countdown = setInterval(tick, 1000);
     tick();
@@ -209,21 +215,23 @@ function setupForm(port, remote, run) {
 
 function deviceList(devices, run, refresh) {
   const revokeAll = async () => {
-    if (await confirm('退出所有手机', ['已登录的设备和待用二维码全部失效。已有的手动登录口令仍然可用，如已泄露请改用「重置手机口令」。'], '全部退出')) await run('revoke_all');
+    if (await confirm('退出所有手机', ['已登录的设备和待用配对码全部失效。已有的手动登录口令仍然可用，如已泄露请改用「重置手机口令」。'], '全部退出')) await run('revoke_all');
   };
   return [
     row(h('h3', null, `已登录设备 · ${devices.length}`), button('刷新', refresh, 'quiet'),
       devices.length > 0 && button('全部退出', revokeAll, 'quiet')),
     devices.length ? h('ul', { class: 'phone-list' }, devices.map((device) => {
       const { id, name, login, last, paired, expires } = device;
+      const method = device.manual ? '配对码' : paired ? '扫码' : '口令';
       const revoke = async () => {
         if (await confirm(`退出「${name}」`,
-          [`${when(login)} ${paired ? '扫码' : '口令'}登录。只有这一次登录会失效，其他设备仍可使用。`], '退出设备')) await run('revoke', { id });
+          [`${when(login)} ${method}登录。只有这一次登录会失效，其他设备仍可使用。`], '退出设备')) await run('revoke', { id });
       };
       return h('li', null, h('div', null, h('strong', null, name),
-        hint(`${when(login)} ${paired ? '扫码' : '口令'}登录 · 最近使用 ${when(last)}`),
+        hint(`${when(login)} ${method}登录 · 最近使用 ${when(last)}`),
         expires && hint(`如不再使用，将于 ${when(expires)} 退出`),
-        device.push && hint(pushSummary(device.push))),
+        device.push && hint(pushSummary(device.push)),
+        device.push?.check && hint(checkSummary(device.push.check))),
         row(device.push && button('通知权限', () => permissions(device, run), 'quiet'),
           button('改名', () => rename(device, run), 'quiet'), button('退出', revoke, 'quiet')));
     })) : hint('暂无已登录的设备。每个浏览器单独计为一台。'),
@@ -242,6 +250,7 @@ function permissions({ id, name, push }, run) {
   const modal = dialogBox('通知权限 · ' + name,
     hint('手机需要先同意系统授权。只发送两端都勾选的提醒，取消全部勾选即可暂停。'),
     push.sent ? hint('上次提交成功 · ' + when(push.sent)) : null,
+    push.check && hint(checkSummary(push.check)),
     push.problem && h('p', { class: 'problem' }, push.problem),
     pushChoices(push, true, async (topics) => {
       modal.close();

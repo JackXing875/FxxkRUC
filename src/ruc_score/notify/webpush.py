@@ -1,10 +1,11 @@
-"""Web Push 投递。只发固定的提醒类型，不传教务数据、口令或登录链接。"""
+"""Web Push 投递。只发提醒类型和测试用回执码，不传教务数据、口令或登录链接。"""
 
 from __future__ import annotations
 
 import base64
 import json
 import re
+import secrets
 import time
 from collections.abc import Callable
 from dataclasses import dataclass, field
@@ -20,7 +21,7 @@ from py_vapid import Vapid02
 
 from ruc_score.config import Config
 from ruc_score.errors import ConfigError, NotifyError, StateError
-from ruc_score.mobile import site
+from ruc_score.mobile import digest, site
 from ruc_score.storage import Vault, file_lock, write_private
 
 TOPICS = ("grades", "day", "hour", "traffic", "login")
@@ -127,10 +128,13 @@ class Sender:
                 self._tokens[provider] = now + 6 * 3600, token
             return token
 
-    def deliver(self, sub: Subscription, topic: str, ttl: int) -> int:
+    def deliver(self, sub: Subscription, topic: str, ttl: int, receipt: str = "") -> int:
         try:
+            message = {"topic": topic}
+            if topic == "test" and receipt:
+                message["receipt"] = receipt
             body = http_ece.encrypt(
-                json.dumps({"topic": topic}).encode(),
+                json.dumps(message).encode(),
                 private_key=ec.generate_private_key(ec.SECP256R1()),
                 dh=sub.dh,
                 auth_secret=sub.auth,
@@ -172,6 +176,40 @@ def topics(value: Any) -> tuple[str, ...]:
 
 
 @dataclass
+class PushCheck:
+    """仅测试推送带一次性回执。浏览器完成通知展示请求后确认，不跟踪点击。"""
+
+    started: int
+    verifier: str = field(repr=False)
+    confirmed: int = 0
+
+    def __post_init__(self) -> None:
+        if (
+            type(self.started) is not int
+            or type(self.confirmed) is not int
+            or not re.fullmatch("[a-f0-9]{64}", self.verifier)
+        ):
+            raise ValueError
+
+    def waiting(self) -> bool:
+        return not self.confirmed and 0 <= time.time() - self.started < 120
+
+    def confirm(self, code: Any) -> bool:
+        if (
+            not self.waiting()
+            or not isinstance(code, str)
+            or not re.fullmatch("[a-f0-9]{32}", code)
+            or not secrets.compare_digest(self.verifier, digest(code))
+        ):
+            return False
+        self.confirmed = int(time.time())
+        return True
+
+    def view(self) -> dict[str, Any]:
+        return {"started": self.started, "confirmed": self.confirmed, "waiting": self.waiting()}
+
+
+@dataclass
 class Preferences:
     subscription: Subscription | None = field(default=None, repr=False)
     allowed: tuple[str, ...] = TOPICS
@@ -180,6 +218,12 @@ class Preferences:
     sent: int = 0
     next_test: float = 0
     retry_at: float = 0
+    check: PushCheck | None = None
+
+    def replace(self, subscription: Subscription | None, problem: str = "") -> None:
+        self.subscription = subscription
+        self.check = None
+        self.sent, self.problem = 0, problem
 
     def accepts(self, topic: str) -> bool:
         return bool(self.subscription and topic in self.allowed and topic in self.wanted)
@@ -191,6 +235,7 @@ class Preferences:
             "wanted": list(self.wanted),
             "problem": self.problem,
             "sent": self.sent,
+            "check": self.check.view() if self.check else None,
         }
 
 

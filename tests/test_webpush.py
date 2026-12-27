@@ -100,7 +100,8 @@ def site(monitor: Monitor) -> Site:
 def sent(monkeypatch: pytest.MonkeyPatch) -> list[tuple[str, str]]:
     received: list[tuple[str, str]] = []
 
-    def deliver(self: Sender, sub: Subscription, topic: str, ttl: int) -> int:
+    def deliver(self: Sender, sub: Subscription, topic: str, ttl: int, receipt: str = "") -> int:
+        assert bool(receipt) == (topic == "test")
         assert 0 <= ttl <= 3600
         received.append((sub.endpoint.rsplit("/", 1)[1], topic))
         return 201
@@ -130,7 +131,11 @@ def test_encrypted_post_and_signing(
         assert headers["Content-Type"] == "application/octet-stream"
         assert headers["TTL"] == "60" and headers["Urgency"] == "high"
         clear = http_ece.decrypt(body, private_key=browser.private, auth_secret=browser.auth)
-        assert json.loads(clear) == {"topic": "test"}
+        payload = json.loads(clear)
+        if not bodies:
+            receipt = payload.pop("receipt")
+            assert len(receipt) == 32 and receipt.encode() not in body
+        assert payload == {"topic": "test"}
         bodies.append(body)
         authorization = headers["Authorization"]
         assert Vapid02.verify(authorization)

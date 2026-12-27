@@ -13,6 +13,12 @@ const row = (...items) => h('div', { class: 'row' }, items);
 const button = (text, click, style = '') => h('button', { type: 'button', class: style, onclick: busy(click) }, text);
 const call = (action, fields) => api('mobile/push', { method: 'POST', body: { action, ...fields } });
 
+export function checkSummary(check) {
+  if (check.confirmed) return '浏览器已确认测试通知 · ' + when(check.confirmed);
+  if (check.waiting) return '正在等待手机确认测试通知，最多 2 分钟。';
+  return '未收到 ' + when(check.started) + ' 的测试回执。请检查手机通知中心、网络和系统权限。';
+}
+
 export function pushSummary(info) {
   if (!info.allowed.length) return '电脑已暂停通知';
   if (!info.subscribed) return info.problem || '未开启手机通知';
@@ -139,6 +145,13 @@ export function phonePush(root, refresh) {
     }, '已停止向这台设备推送');
   }
 
+  const delivery = h('div', { role: 'status' });
+  function drawDelivery() {
+    delivery.replaceChildren();
+    if (info.sent) delivery.append(hint('上次提交成功 · ' + when(info.sent)));
+    if (info.check) delivery.append(hint(checkSummary(info.check)));
+  }
+
   function draw() {
     lastPermission = permission();
     last = JSON.stringify(info);
@@ -162,7 +175,8 @@ export function phonePush(root, refresh) {
         hint('校园网低流量提醒需要校内电脑在线，并已设置流量阈值。'),
         row(enabled && button('发送测试通知', () => change(() => call('test'), '推送服务已接受，请查看系统通知')),
           button('关闭手机通知', disable, 'quiet')));
-      if (info.sent) nodes.push(hint('上次提交成功 · ' + when(info.sent)));
+      drawDelivery();
+      nodes.push(delivery);
     } else if (info.subscribed) nodes.push(button('关闭手机通知', disable, 'quiet'));
     controls.replaceChildren(...nodes);
   }
@@ -172,8 +186,13 @@ export function phonePush(root, refresh) {
     if (!manager || working || !current) return;
     if (permission() !== lastPermission) return prepare();
     if (JSON.stringify(current) !== last) {
+      // 只更新推送状态时，保留未保存的选择、焦点和滚动位置。
+      const statusOnly = JSON.stringify({ ...info, sent: current.sent, check: current.check }) === JSON.stringify(current);
       info = current;
-      draw();
+      if (statusOnly) {
+        last = JSON.stringify(current);
+        drawDelivery();
+      } else draw();
     }
   };
 }

@@ -66,6 +66,7 @@ HERE = (
     "/api/doctor",
     "/api/mobile/logout",
     "/api/mobile/push",  # 只在手机入口接受当前设备的订阅
+    "/api/mobile/receipt",  # 回执和订阅一样，必须由同一手机会话提交
     "/api/mobile/traffic",  # 只能由校内电脑的流量监控经 SSH 发送
     "/api/mobile/https",  # 临时管理员凭据不转给托管面板
     "/api/panel",

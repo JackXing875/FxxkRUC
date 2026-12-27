@@ -11,7 +11,7 @@ from typing import Any
 from ruc_score.config import Config
 from ruc_score.errors import ConfigError, StateError
 from ruc_score.mobile import DEVICES, DEVICES_LOCK, Mobile, digest
-from ruc_score.notify.webpush import Preferences, Sender, Subscription, topics
+from ruc_score.notify.webpush import Preferences, PushCheck, Sender, Subscription, topics
 from ruc_score.storage import Vault, delete, file_lock, write_private
 
 LIMIT = 16
@@ -33,6 +33,7 @@ class Device:
     last: float
     paired: bool
     push: Preferences = field(default_factory=Preferences)
+    manual: bool = False
 
     def live(self, now: float) -> bool:
         return now - self.start < LIFETIME and now - self.last < IDLE
@@ -45,11 +46,13 @@ class Device:
             "start": self.start + epoch,
             "last": self.last + epoch,
             "paired": self.paired,
+            "manual": self.manual,
             "allowed": pref.allowed,
             "wanted": pref.wanted,
             "subscription": pref.subscription.record() if pref.subscription else None,
             "sent": pref.sent,
             "problem": pref.problem,
+            "check": asdict(pref.check) if pref.check else None,
             "next_test": epoch + pref.next_test if pref.next_test else 0,
             "retry_at": epoch + pref.retry_at if pref.retry_at else 0,
         }
@@ -58,12 +61,15 @@ class Device:
     def read(cls, data: dict[str, Any], epoch: float) -> Device:
         start, last = _stamp(data["start"]), _stamp(data["last"])
         name = data["name"]
+        manual = data.get("manual", False)
         if (
             not re.fullmatch("[0-9a-f]{24}", data["id"])
             or not isinstance(name, str)
             or not name.isprintable()
             or not 1 <= len(name) <= 32
             or type(data["paired"]) is not bool
+            or type(manual) is not bool
+            or (manual and not data["paired"])
             or last < start
             or type(data["sent"]) is not int
             or not isinstance(data["problem"], str)
@@ -75,11 +81,12 @@ class Device:
             allowed=topics(data["allowed"]),
             wanted=topics(data["wanted"]),
             problem=data["problem"],
+            check=PushCheck(**data["check"]) if data.get("check") and sub else None,
             sent=data["sent"],
             next_test=max(0, _stamp(data["next_test"]) - epoch),
             retry_at=max(0, _stamp(data["retry_at"]) - epoch),
         )
-        return cls(data["id"], name, start - epoch, last - epoch, data["paired"], pref)
+        return cls(data["id"], name, start - epoch, last - epoch, data["paired"], pref, manual)
 
 
 def _scope(settings: Mobile) -> str:

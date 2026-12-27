@@ -107,6 +107,7 @@ function pace() {
   const { phase = 'here', doing } = state.server ?? {};
   const { activity } = state.monitor;
   const updating = ['downloading', 'installing'].includes(state.update?.phase);
+  if (state.mobile?.push?.check?.waiting) return 3000;
   if (activity === 'checking' || updating || state.setup?.running || doing || ['moving', 'leaving'].includes(phase)) return 1200;
   return view === picks || activity === 'awaiting_login' ? 3000 : 10000;
 }
@@ -183,19 +184,44 @@ function askToken(remote) {
   corner.hidden = true;
   if (main.className === 'gate') return;
   state = undefined;
-  const input = h('input', { type: 'password', autocomplete: 'current-password', required: true,
-    name: 'token', autocapitalize: 'none', spellcheck: 'false', maxlength: remote ? 64 : null });
-  const submit = h('button', { class: 'primary' }, '进入');
+  let manual = remote;
+  const input = h('input', { required: true, spellcheck: 'false' });
+  const submit = h('button', { class: 'primary' });
   const problem = h('p', { class: 'problem', role: 'alert' });
-  const title = remote ? '手机访问口令' : '访问口令';
-  const form = h('form', null, h('label', null, title, input), problem, submit);
+  const title = h('span');
+  const mode = h('button', { type: 'button', class: 'quiet', onclick: () => {
+    manual = !manual;
+    prepare();
+    input.focus();
+  } });
+  const form = h('form', null, h('label', null, title, input), problem, submit, remote && mode);
+  function prepare() {
+    input.value = '';
+    input.type = manual ? 'text' : 'password';
+    input.name = manual ? 'pair_code' : 'token';
+    input.autocomplete = manual ? 'one-time-code' : 'current-password';
+    input.setAttribute('autocapitalize', manual ? 'characters' : 'none');
+    input.placeholder = manual ? 'XXXX-XXXX-XXXX-XXXX' : '';
+    if (remote) input.maxLength = manual ? 24 : 64;
+    tell(title, manual ? '一次性配对码' : remote ? '手机访问口令' : '访问口令');
+    tell(submit, manual ? '配对此设备' : '进入');
+    tell(mode, manual ? '改用手机访问口令' : '改用一次性配对码');
+    tell(problem, '');
+  }
+  prepare();
   form.addEventListener('submit', async (event) => {
     event.preventDefault();
     if (submit.disabled) return;
-    submit.disabled = true;
+    const value = input.value.trim();
+    if (manual && !/^[A-HJ-NP-Z2-9]{16}$/i.test(value.replace(/[ -]/g, ''))) {
+      tell(problem, '请输入电脑上显示的 16 位配对码，可省略短横线。');
+      input.focus();
+      return;
+    }
+    submit.disabled = mode.disabled = true;
     tell(problem, '');
     try {
-      await api('auth', { method: 'POST', body: { token: input.value.trim() } });
+      await api('auth', { method: 'POST', body: manual ? { pair_code: value } : { token: value } });
       input.value = '';
       navigate();
       await refresh();
@@ -203,16 +229,16 @@ function askToken(remote) {
       tell(problem, error.message);
       input.select();
     } finally {
-      submit.disabled = false;
+      submit.disabled = mode.disabled = false;
     }
   });
   main.className = 'gate';
   main.replaceChildren(
     h('h1', null, remote ? '访问我的面板' : '输入访问口令'),
-    remote ? h('p', null, '在电脑「设置 → 手机访问」生成二维码，用手机相机扫码。也可以在这里输入独立的手机口令。') :
+    remote ? h('p', null, '在电脑「设置 → 手机访问」点「生成配对码」，展开「手动输入配对码」。也可以用手机相机直接扫码。') :
       h('p', null, '口令在启动面板时的日志里，也在那台机器的 ', h('span', null, '~/.ruc-score/web-token'), ' 里；自己设过的，就是 config.toml 里写的那个。'),
     form,
-    remote && h('p', null, '只在自己的设备上使用。用完后可在「设置」里退出此设备。'),
+    remote && h('p', null, '配对后可以查看成绩、管理作业和操作选课。请只在自己的设备上使用。'),
   );
   input.focus();
 }

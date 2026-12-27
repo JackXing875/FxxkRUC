@@ -292,6 +292,10 @@ details > :not(summary) { margin: 0 16px 16px; }
 .pair-code img { width: min(216px, 100%); image-rendering: pixelated; }
 .pair-code > div { flex: 1 1 196px; max-width: 300px; }
 .pair-code .hint { margin-top: 6px; }
+.manual-pair { margin: 12px 0; font-size: 14px; }
+.manual-pair summary { color: var(--accent); cursor: pointer; }
+.manual-pair code { display: block; margin-top: 8px; font-size: 16px; font-weight: 600; user-select: all; overflow-wrap: anywhere; }
+.gate input[name="pair_code"] { font-size: 16px; text-transform: uppercase; font-variant-numeric: tabular-nums; }
 .phone-admin .group > div > div:has(.phone-list, h3) { margin-top: 24px; }
 .phone-list { max-width: 620px; margin-top: 6px; }
 .phone-list li { display: flex; flex-wrap: wrap; justify-content: space-between; align-items: center; gap: 6px 24px; border-block-start: 1px solid var(--line); padding: 12px 0; }
@@ -315,6 +319,8 @@ details > :not(summary) { margin: 0 16px 16px; }
 }
 .gate { max-width: 400px; }
 .gate form + p { margin-top: 20px; }
+.gate .quiet { min-height: 36px; }
+.gate form input { width: 100%; min-width: 0; }
 .gate .problem:empty { display: none; }
 .gate > p { margin: 6px 0 24px; color: var(--ink-2); font-size: 14px; }
 .gate > p span { white-space: nowrap; }

@@ -120,6 +120,8 @@ def create_app(panel: Panel, *, mobile: MobileGate | None = None) -> Flask:
         body = _body()
         given = str(body.get("token", ""))
         if mobile:
+            if "pair_code" in body:
+                return mobile.login(str(body["pair_code"]), manual=True)
             if "pair" in body:
                 return mobile.login(str(body["pair"]), pair=True)
             return mobile.login(given)
@@ -164,6 +166,13 @@ def create_app(panel: Panel, *, mobile: MobileGate | None = None) -> Flask:
         if body.get("action") in {"subscribe", "topics", "unsubscribe"}:
             panel.reminder.hurry()
         return jsonify(data)
+
+    @app.post("/api/mobile/receipt")
+    def phone_receipt() -> Response | tuple[Response, int]:
+        if not mobile:
+            return _error("仅手机入口接受测试回执", 403)
+        mobile.receipt(_body().get("receipt"))
+        return jsonify(ok=True)
 
     @app.post("/api/mobile/traffic")
     def notify_low_traffic() -> Response | tuple[Response, int]:

@@ -45,7 +45,7 @@ def run(config: Config, monitor: Monitor | None = None) -> Iterator[tuple[str, O
     """
     yield "状态文件", _attempt(_state, config)  # 最先执行：首次运行时会在这里生成密钥
     checks: list[tuple[str, Callable[[Config], str]]] = [
-        ("通知配置", _channels),
+        ("通知配置", lambda current: _channels(current, monitor)),
         ("统一身份认证登录页", _login_page),
         ("微信登录二维码", _wechat),
         ("教务系统接口地址", _api_paths),
@@ -97,11 +97,15 @@ def _state(config: Config) -> str:
     return f"已记录 {count} 门课程，保存在 {config.state_path}"
 
 
-def _channels(config: Config) -> str:
-    names = "、".join(channel.label for channel in Notifier(config.notify).channels.values())
+def _channels(config: Config, monitor: Monitor | None = None) -> str:
+    names = [channel.label for channel in Notifier(config.notify).channels.values()]
+    if monitor and (phones := monitor.phones("grades")):
+        names.append(f"手机成绩提醒（{len(phones)} 台）")
     if not names:
+        if monitor:
+            raise _Todo("未开启成绩提醒，请检查电脑和手机的通知选择，或添加其他通知渠道")
         raise _Todo("还没有通知渠道，出分时不会收到通知")
-    return names
+    return "、".join(names)
 
 
 def _login_page(config: Config) -> str:
