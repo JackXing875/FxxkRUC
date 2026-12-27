@@ -173,8 +173,14 @@ def _check_local_caddy(
         "config": snippet,
         "mode": "dedicated",
     }
-    # 仅替换公网 DNS 检查、禁用自动信任和 HTTP 重定向。仍用生产的安装、验证和回滚程序。
+    # GitHub 的 /usr/local/bin 可由 runner 写入。只在这台临时虚拟机上把二进制放到
+    # 安装程序新建的 root 专属目录，仍检查每级目录权限，回滚后该目录也必须消失。
     source = Path(https.host.__file__).read_text(encoding="utf8")
+    source = source.replace(
+        'BINARY = Path("/usr/local/bin/ruc-score-caddy")', 'BINARY = BASE / "ruc-score-caddy"'
+    )
+    assert 'BINARY = BASE / "ruc-score-caddy"' in source
+    # 免公网 DNS 检查、自动信任和 HTTP 重定向。仍用生产的安装、验证和回滚程序。
     source = source.replace(
         'records, matched = addresses(domain, plan["peer"])', "records, matched = [], True"
     )

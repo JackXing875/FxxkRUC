@@ -184,7 +184,7 @@ class MobileGate:
                 raise ConfigError("没有这项手机管理操作")
             if self._ticket:
                 extra["pending"] = self._ticket.id
-                extra["seconds"] = ceil(self._ticket.expires - now)
+                extra["seconds"] = min(PAIR_LIFE, ceil(self._ticket.expires - now))
             extra["devices"] = [
                 {
                     "id": d.id,

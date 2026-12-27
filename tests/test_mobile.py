@@ -517,7 +517,7 @@ def test_pair_single_use_under_concurrent_scans(panel: Panel, tickets: list[str]
 def test_tickets_expire_cancel_replace_and_rotate(
     panel: Panel, tickets: list[str], monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    now = 100.0
+    now = 10.3
     monkeypatch.setattr(gate, "time", SimpleNamespace(monotonic=lambda: now))
     access = gate.MobileGate(panel.config.home, SETTINGS)
     client = app.create_app(panel, mobile=access).test_client()
@@ -527,7 +527,9 @@ def test_tickets_expire_cancel_replace_and_rotate(
         assert reply.status_code == 401 and reply.json["code"] == "pair_expired"
         assert "Set-Cookie" not in reply.headers
 
-    access.manage("pair", {})
+    # 浮点运算中 (10.3 + 120) - 10.3 略大于 120，倒计时不能显示成 121 秒。
+    assert access.manage("pair", {})["seconds"] == gate.PAIR_LIFE
+    assert access.manage("status", {})["seconds"] == gate.PAIR_LIFE
     now += gate.PAIR_LIFE
     rejected(tickets[-1])
     first = access.manage("pair", {})
