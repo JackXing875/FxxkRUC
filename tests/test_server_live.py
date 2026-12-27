@@ -41,6 +41,7 @@ from ruc_score.remote import deploy, https, ssh
 from ruc_score.remote.ssh import Address, Connection, Key
 from ruc_score.web.app import create_app
 from ruc_score.web.panel import Panel
+from test_webpush import Browser
 
 # 测试夹具会清理 GITHUB_* 环境变量，和 SSH 测试地址一样要在收集用例时读取。
 HOSTED = (
@@ -143,6 +144,32 @@ def until(condition: Callable[[], Any], timeout: float) -> None:
         time.sleep(0.3)
 
 
+def _subscribe_paused(computer: Computer, target: str, origin: str, cert: Path) -> None:
+    """只在一次性本机 HTTPS 站点注册。先关闭全部通知，虚拟订阅不访问推送服务。"""
+    path = "mobile/manage"
+    code = computer.do(path, {"action": "rotate", "target": target})["code"]
+    with requests.Session() as phone:
+        phone.trust_env = False
+        phone.verify = str(cert)
+        phone.headers.update({**HEADERS, "Origin": "https://score.example.com"})
+        assert phone.post(origin + "/api/auth", json={"token": code}, timeout=5).ok
+
+        def push(action: str, **fields: Any) -> dict[str, Any]:
+            reply = phone.post(
+                origin + "/api/mobile/push", json={"action": action, **fields}, timeout=5
+            )
+            assert reply.ok
+            return dict(reply.json())
+
+        key = push("status")["key"]
+        assert push("topics", topics=[])["wanted"] == []
+        assert push("subscribe", key=key, subscription=Browser().data)["subscribed"]
+    (device,) = computer.do(path, {"action": "status"})["devices"]
+    computer.do(
+        path, {"action": "push_rules", "target": target, "id": device["id"], "topics": ["hour"]}
+    )
+
+
 def _check_local_caddy(
     admin: Admin, computer: Computer, target: str, monkeypatch: pytest.MonkeyPatch, tmp: Path
 ) -> None:
@@ -218,7 +245,9 @@ def _check_local_caddy(
                 if isinstance(exc, requests.exceptions.SSLError):
                     stage += " " + str(exc)[:180]
             time.sleep(0.5)
-        if not received:
+        if received:
+            _subscribe_paused(computer, target, origin, cert)
+        else:
             # 只读服务状态和固定错误关键词，不打印站点配置、请求头和日志原文。
             progress.append(stage)
             progress.append(
@@ -309,7 +338,6 @@ def test_from_start_to_end(
         assert enabled["listening"] and not (config.home / "mobile.json").exists()
         assert admin.sh(f"stat -c %a {HOME}/.local/share/ruc-score/data/mobile.json") == "600"
         assert computer.panel.push_traffic("a" * 24)
-        _check_local_caddy(admin, computer, enabled["target"], monkeypatch, tmp_path)
         disabled = computer.do(path, {"action": "disable", "target": enabled["target"]})
         assert disabled["target"] == current["target"] and "origin" not in disabled
 
@@ -321,6 +349,18 @@ def test_from_start_to_end(
         admin.sh(f"{mobile} enable https://score.example.com >/dev/null")
         assert admin.sh(f"stat -c %a {HOME}/.local/share/ruc-score/data/mobile.json") == "600"
 
+        saved = None
+        if HOSTED and address.host == "127.0.0.1":
+            target = computer.do(path, {"action": "status"})["target"]
+            assert computer.do(path, {"action": "start", "target": target})["listening"]
+            _check_local_caddy(admin, computer, target, monkeypatch, tmp_path)
+            (saved,) = computer.do(path, {"action": "status"})["devices"]
+            assert saved["push"]["subscribed"] and saved["push"]["wanted"] == []
+            assert saved["push"]["allowed"] == ["hour"]
+            record = f"{HOME}/.local/share/ruc-score/data/mobile-devices.enc"
+            assert admin.sh(f"stat -c %a {record}") == "600"
+            assert not (config.home / "mobile-devices.enc").exists()
+
         # 电脑关了，它自己也会选课。意外退出了会自动重新启动，一启动就看一次名额，不用等：
         # 夜里要隔 10 分钟才看
         computer.turn_off()
@@ -331,6 +371,14 @@ def test_from_start_to_end(
         computer.turn_on()
         until(lambda: computer.where() == "there ok", 60)
         assert computer.ask("state").get("mobile_origin") == "https://score.example.com"
+        if saved:
+            restored = computer.do(path, {"action": "status"})
+            assert restored["devices"] == [saved]
+            removed = computer.do(
+                path, {"action": "revoke", "target": restored["target"], "id": saved["id"]}
+            )
+            assert removed["devices"] == []
+            admin.sh(f"test ! -e {record}")
         admin.sh(f"{mobile} disable >/dev/null")
         assert not computer.ask("state").get("mobile_origin")
         computer.do("check")

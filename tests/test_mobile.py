@@ -45,7 +45,7 @@ def panel(monitor: Monitor) -> Panel:
 
 
 def phone(panel: Panel) -> FlaskClient:
-    access = gate.MobileGate(panel.config.home, SETTINGS)
+    access = gate.MobileGate(panel.config, SETTINGS)
     return app.create_app(panel, mobile=access).test_client()
 
 
@@ -100,11 +100,15 @@ def test_commands_use_private_files_and_do_not_print_credential_again(tmp_path: 
     assert "header_up X-RUC-Scheme {scheme}" in config and item.gateway in config
     assert runner.invoke(cli, ["mobile", "enable", SITE], env=env).exit_code
     assert Mobile.load(home) == item
+    devices = home / mobile.DEVICES
+    devices.write_bytes(b"old-device")
     assert code not in run("rotate")
+    assert not devices.exists()
     rotated = Mobile.load(home)
     assert rotated and rotated.gateway == item.gateway and rotated.verifier != item.verifier
+    devices.write_bytes(b"another-device")
     run("disable")
-    assert Mobile.load(home) is None
+    assert Mobile.load(home) is None and not devices.exists()
 
 
 def test_proxy_only(panel: Panel) -> None:
@@ -178,7 +182,7 @@ def test_mobile_session_does_not_grant_admin_access(
 
 
 def test_device_logout_and_rotation(panel: Panel) -> None:
-    access = gate.MobileGate(panel.config.home, SETTINGS)
+    access = gate.MobileGate(panel.config, SETTINGS)
     service = app.create_app(panel, mobile=access)
     one, two = service.test_client(), service.test_client()
     assert login(one) != login(two)
@@ -482,7 +486,7 @@ def tickets(monkeypatch: pytest.MonkeyPatch) -> list[str]:
 
 
 def test_pair_single_use_under_concurrent_scans(panel: Panel, tickets: list[str]) -> None:
-    access = gate.MobileGate(panel.config.home, SETTINGS)
+    access = gate.MobileGate(panel.config, SETTINGS)
     service = app.create_app(panel, mobile=access)
     issued = access.manage("pair", {})
     token = tickets[0]
@@ -519,7 +523,7 @@ def test_tickets_expire_cancel_replace_and_rotate(
 ) -> None:
     now = 10.3
     monkeypatch.setattr(gate, "time", SimpleNamespace(monotonic=lambda: now))
-    access = gate.MobileGate(panel.config.home, SETTINGS)
+    access = gate.MobileGate(panel.config, SETTINGS)
     client = app.create_app(panel, mobile=access).test_client()
 
     def rejected(token: str) -> None:
@@ -548,7 +552,7 @@ def test_tickets_expire_cancel_replace_and_rotate(
 
 
 def test_device_ids_are_not_credentials(panel: Panel, tickets: list[str]) -> None:
-    access = gate.MobileGate(panel.config.home, SETTINGS)
+    access = gate.MobileGate(panel.config, SETTINGS)
     service = app.create_app(panel, mobile=access)
     first, second = service.test_client(), service.test_client()
     access.manage("pair", {})

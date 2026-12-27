@@ -145,6 +145,7 @@ def test_only_fictional_data_is_committed() -> None:
         "config.toml",
         "web-token",
         "mobile.json",
+        "mobile-devices.enc",
         "webpush.enc",
         "Caddyfile.mobile",
         "server.json",

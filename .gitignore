@@ -22,6 +22,9 @@ campus.enc.lock
 campus.auth.lock
 mobile.json
 mobile.lock
+mobile-devices.enc
+mobile-devices.enc.lock
+.mobile-devices.enc.*
 webpush.enc
 webpush.lock
 web-token

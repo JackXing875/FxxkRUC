@@ -160,7 +160,7 @@ def create_app(panel: Panel, *, mobile: MobileGate | None = None) -> Flask:
         if not mobile:
             return _error("请在手机上设置通知", 404)
         body = _body()
-        data = mobile.push(body, panel.config)
+        data = mobile.push(body)
         if body.get("action") in {"subscribe", "topics", "unsubscribe"}:
             panel.reminder.hurry()
         return jsonify(data)

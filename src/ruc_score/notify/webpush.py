@@ -47,6 +47,16 @@ class Subscription:
     dh: bytes
     auth: bytes
 
+    def record(self) -> dict[str, Any]:
+        """只用于加密的本机设备文件，恢复时和新订阅走相同的校验。"""
+        return {
+            "endpoint": self.endpoint,
+            "keys": {
+                "p256dh": base64.urlsafe_b64encode(self.dh).decode(),
+                "auth": base64.urlsafe_b64encode(self.auth).decode(),
+            },
+        }
+
     @classmethod
     def read(cls, data: Any) -> Subscription:
         try:
@@ -69,12 +79,12 @@ class Subscription:
 class Sender:
     """签名私钥只保存在运行手机入口的这台机器。签发的令牌按推送服务复用。"""
 
-    def __init__(self, config: Config, origin: str):
+    def __init__(self, config: Config, origin: str, *, create: bool = True):
         path = config.home / "webpush.enc"
         vault = Vault(config.resolve_key())
         try:
             with file_lock(config.home / "webpush.lock"):
-                if path.exists():
+                if not create or path.exists():
                     key = serialization.load_der_private_key(vault.open(path.read_bytes()), None)
                     if not isinstance(key, ec.EllipticCurvePrivateKey) or not isinstance(
                         key.curve, ec.SECP256R1

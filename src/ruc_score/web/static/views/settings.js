@@ -48,9 +48,10 @@ function phoneSettings(root, actions) {
   const notices = slot(root);
   return ({ mobile, account: student, monitor, server }) => {
     push(mobile.push);
-    phone(mobile.origin, () => group('手机访问',
+    phone([mobile.origin, mobile.until], () => group('手机访问',
       h('h3', null, '已连接到我的面板'),
       h('p', { class: 'hint phone-address' }, mobile.origin),
+      mobile.until && h('p', { class: 'hint' }, `面板重启后保持登录。本次登录最晚于 ${when(mobile.until)} 到期，连续 7 天未使用会提前退出。`),
       h('p', { class: 'hint' }, '退出后这台设备不再收到手机通知，教务系统仍保持登录，后台任务继续运行。'),
       h('div', { class: 'row' }, h('button', { onclick: leave }, '退出此设备'))));
     account(student, () => group('教务系统',

@@ -1,4 +1,4 @@
-"""手机访问管理。只在运行面板的机器上改配置，入口和会话都属于这一进程。"""
+"""手机访问管理。只在运行面板的机器上改配置，设备授权只保存在这台机器。"""
 
 from __future__ import annotations
 
@@ -7,9 +7,9 @@ from threading import Lock, Timer
 from typing import TYPE_CHECKING, Any
 
 from ruc_score.errors import ConfigError
-from ruc_score.mobile import DEFAULT_PORT, FILE, Mobile, check_site, digest
+from ruc_score.mobile import DEFAULT_PORT, Mobile, check_site, digest, disable, forget_devices
 from ruc_score.notify.webpush import PhoneChannel
-from ruc_score.storage import delete, file_lock
+from ruc_score.storage import file_lock
 from ruc_score.web.mobile import MobileGate
 
 if TYPE_CHECKING:
@@ -51,7 +51,7 @@ class MobileAdmin:
         if self._gate and self._gate.origin():
             return
         self._stop()
-        gate = MobileGate(self.home, item)
+        gate = MobileGate(self.panel.config, item)
         try:
             self._server = _start_phone(self.panel, gate)
         except OSError:
@@ -92,6 +92,7 @@ class MobileAdmin:
         """搬走时结束本地登录。保留机器上的配置，搬回来后可再启动。"""
         with self._lock:
             self._stop()
+            forget_devices(self.home)
 
     def close(self) -> None:
         with self._lock:
@@ -152,7 +153,7 @@ class MobileAdmin:
             raise ConfigError("手机入口已变更，请刷新后重试")
         extra: dict[str, Any] = {}
         if action == "disable":
-            delete(self.home / FILE)
+            disable(self.home)
             self._stop()
             item = None
         elif action in {"enable", "provision"}:

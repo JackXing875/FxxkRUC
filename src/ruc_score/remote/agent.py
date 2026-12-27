@@ -36,6 +36,7 @@ from typing import Any
 from ruc_score import __version__, doctor, logs, messages, web
 from ruc_score.config import Config, load_config
 from ruc_score.errors import RucScoreError
+from ruc_score.mobile import forget_devices
 from ruc_score.notify import desktop
 from ruc_score.remote import MARK, carry
 from ruc_score.remote.outbox import Outbox
@@ -207,6 +208,7 @@ def stop(order: Answer) -> Answer:
     """停下，开机也不再运行，把全部内容交回去。"""
     _insist_ours(order)
     _stop()
+    forget_devices(DATA)
     write_private(DATA / TAKEN, order["who"].encode())
     return {"data": carry.pack(_config(), login=True, password=True)}
 

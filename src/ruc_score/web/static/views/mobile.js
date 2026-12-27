@@ -215,13 +215,14 @@ function deviceList(devices, run, refresh) {
     row(h('h3', null, `已登录设备 · ${devices.length}`), button('刷新', refresh, 'quiet'),
       devices.length > 0 && button('全部退出', revokeAll, 'quiet')),
     devices.length ? h('ul', { class: 'phone-list' }, devices.map((device) => {
-      const { id, name, login, last, paired } = device;
+      const { id, name, login, last, paired, expires } = device;
       const revoke = async () => {
         if (await confirm(`退出「${name}」`,
           [`${when(login)} ${paired ? '扫码' : '口令'}登录。只有这一次登录会失效，其他设备仍可使用。`], '退出设备')) await run('revoke', { id });
       };
       return h('li', null, h('div', null, h('strong', null, name),
         hint(`${when(login)} ${paired ? '扫码' : '口令'}登录 · 最近使用 ${when(last)}`),
+        expires && hint(`如不再使用，将于 ${when(expires)} 退出`),
         device.push && hint(pushSummary(device.push))),
         row(device.push && button('通知权限', () => permissions(device, run), 'quiet'),
           button('改名', () => rename(device, run), 'quiet'), button('退出', revoke, 'quiet')));

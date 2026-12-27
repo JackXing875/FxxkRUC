@@ -81,10 +81,11 @@ def hosting(
         record = config.home / RECORD
         # 页面开着的时候连接不断，服务器自己的循环停不下来，所以让它在后台线程里跑
         Thread(target=server.run, name="web", daemon=True).start()
-        panel.start()
         try:
+            # 在第一轮查分、作业和流量检查前恢复手机订阅，避免重启期间漏掉提醒。
             if not demo and not panel.away:
                 _mobile_listener(panel)
+            panel.start()
             if url and not demo:
                 about = {"url": url, "id": panel.id, "pid": os.getpid()}
                 write_private(record, json.dumps(about).encode())

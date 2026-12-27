@@ -135,7 +135,11 @@ def test_moving_out(systemd: Systemd, tmp_path: Path, monkeypatch: pytest.Monkey
     copy = agent.export(ME)["data"]["state"]
     assert (copy["session"]["token"], copy["credentials"]) == ("", None)
     other = {**ME, "who": "SHA256:other"}
+    devices = agent.DATA / "mobile-devices.enc"
+    devices.write_bytes(b"only-on-the-server")
     data = agent.stop(ME)["data"]
+    assert not devices.exists()
+    assert "only-on-the-server" not in str(data)
     assert not systemd.running
     assert data["state"]["session"]["token"] == "jwt"
     assert data["state"]["credentials"]["password"] == "a secret"

@@ -147,7 +147,7 @@ export function phonePush(root, refresh) {
     summary.replaceChildren(row(h('h3', null, pushSummary(info)),
       h('span', { class: 'badge' }, lastPermission === 'granted' ? '系统已允许' :
         lastPermission === 'denied' ? '系统已关闭' : '等待授权')),
-      hint('锁屏只显示提醒类型。退出设备、登录到期或面板重启后，需重新登录并开启通知。'));
+      hint('锁屏只显示提醒类型。面板重启后会自动恢复通知。退出设备或登录到期后，需重新登录并开启通知。'));
     const nodes = [];
     if (info.problem && info.subscribed) nodes.push(h('p', { class: 'problem' }, info.problem));
     if (lastPermission === 'denied') {

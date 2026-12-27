@@ -66,7 +66,7 @@ class Site:
     def __init__(self, monitor: Monitor):
         SETTINGS.save(monitor.config.home)
         self.panel = Panel(monitor)
-        self.gate = MobileGate(monitor.config.home, SETTINGS)
+        self.gate = MobileGate(monitor.config, SETTINGS)
         self.panel.phones._gate = self.gate
         self.app = create_app(self.panel, mobile=self.gate)
         self.desktop = create_app(self.panel).test_client()

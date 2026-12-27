@@ -21,6 +21,8 @@ from ruc_score.errors import ConfigError
 from ruc_score.storage import delete, file_lock, private_dir, write_private
 
 FILE = "mobile.json"
+DEVICES = "mobile-devices.enc"
+DEVICES_LOCK = DEVICES + ".lock"
 DEFAULT_PORT = 18765
 _LABEL = r"[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?"
 _SITE = re.compile(rf"https://({_LABEL}(?:\.{_LABEL})*)(?::([1-9][0-9]{{0,4}}))?/?")
@@ -80,7 +82,11 @@ class Mobile:
         return replace(self, verifier=digest(code)), code
 
     def save(self, home: Path) -> None:
-        write_private(home / FILE, json.dumps(asdict(self)).encode())
+        with file_lock(home / DEVICES_LOCK):
+            changed = self != Mobile.load(home)
+            write_private(home / FILE, json.dumps(asdict(self)).encode())
+            if changed:
+                delete(home / DEVICES)
 
     def caddyfile(self) -> str:
         return f"""{self.origin} {{
@@ -92,6 +98,18 @@ class Mobile:
     }}
 }}
 """
+
+
+def disable(home: Path) -> None:
+    with file_lock(home / DEVICES_LOCK):
+        delete(home / FILE)
+        delete(home / DEVICES)
+
+
+def forget_devices(home: Path) -> None:
+    """搬迁时保留机器的代理配置，收回本机已授权的手机。"""
+    with file_lock(home / DEVICES_LOCK):
+        delete(home / DEVICES)
 
 
 def certificate(response: requests.Response) -> dict[str, Any]:
@@ -165,7 +183,7 @@ def mobile(action: str, url: str | None, port: int | None, managed: bool) -> Non
     private_dir(home)
     with file_lock(home / "mobile.lock"):
         if action == "disable":
-            delete(home / FILE)
+            disable(home)
             click.echo("手机访问已停用。请移除 Caddy 中的站点，重启面板可释放本机端口。")
             return
         if action == "enable":
